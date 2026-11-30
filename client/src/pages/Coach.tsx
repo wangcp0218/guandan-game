@@ -15,6 +15,9 @@ export default function Coach() {
   const [token, setToken] = useState('');
   const [games, setGames] = useState(10);
   const [decisions, setDecisions] = useState(60);
+  const [baseUrl, setBaseUrl] = useState('https://www.fueternal.com/api/v1');
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState('HW-deepseek-v4.1-flash-1017');
   const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [report, setReport] = useState<CoachReport | null>(null);
@@ -50,7 +53,10 @@ export default function Coach() {
     setStatus('loading');
     setMessage('正在调用云端模型分析…');
     setReport(null); setRaw(''); setMeta(null);
-    socketRef.current?.emit('coach_analyze', { token: token.trim(), games, decisions });
+    socketRef.current?.emit('coach_analyze', {
+      token: token.trim(), games, decisions,
+      baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), model: model.trim(),
+    });
   };
 
   const download = () => {
@@ -92,6 +98,21 @@ export default function Coach() {
             <label style={styles.label}>
               <span>关键决策条数 (1-500)</span>
               <input type="number" min={1} max={500} value={decisions} onChange={e => setDecisions(Number(e.target.value))} style={styles.input} />
+            </label>
+          </div>
+          <div style={styles.modelBox}>
+            <div style={styles.modelTitle}>分析用模型（默认 HWCloud；API Key 留空则用服务器默认）</div>
+            <label style={styles.label}>
+              <span>模型 URL</span>
+              <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} style={styles.input} placeholder="https://www.fueternal.com/api/v1" />
+            </label>
+            <label style={styles.label}>
+              <span>API Key（留空=服务器 HWCloud Key）</span>
+              <input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} style={styles.input} placeholder="留空则使用服务器默认 key" />
+            </label>
+            <label style={styles.label}>
+              <span>模型名</span>
+              <input value={model} onChange={e => setModel(e.target.value)} style={styles.input} placeholder="HW-deepseek-v4.1-flash-1017" />
             </label>
           </div>
           <div style={styles.actions}>
@@ -139,6 +160,8 @@ const styles: Record<string, React.CSSProperties> = {
   hint: { color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 0 },
   form: { display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 },
   row: { display: 'flex', gap: 12, flexWrap: 'wrap' },
+  modelBox: { display: 'flex', flexDirection: 'column', gap: 10, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 10, padding: 12 },
+  modelTitle: { fontSize: 12, color: 'rgba(255,255,255,0.55)' },
   label: { display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: 'rgba(255,255,255,0.7)', flex: 1, minWidth: 160 },
   input: { width: '100%', boxSizing: 'border-box' },
   actions: { display: 'flex', gap: 12, marginTop: 4 },
