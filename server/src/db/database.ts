@@ -108,10 +108,20 @@ export function saveGameRecord(record: GameRecordInput) {
 }
 
 /** Append AI decision detail lines (JSONL). Append-only so a long game never
- * rewrites the whole file; one line per AI decision, no other players' hands. */
+ * rewrites the whole file; one line per AI decision, no other players' hands.
+ * Rotates the file to `<file>.1` once it exceeds the size cap (default 20 MB,
+ * override with OOWSP_DECISIONS_MAX_BYTES) so it never grows without bound. */
 export function appendAiDecisions(records: Record<string, unknown>[]) {
   if (!records.length) return;
   ensureDb();
+  const maxBytes = Number(process.env.OOWSP_DECISIONS_MAX_BYTES) || 20 * 1024 * 1024;
+  try {
+    if (fs.existsSync(DECISIONS_FILE) && fs.statSync(DECISIONS_FILE).size > maxBytes) {
+      fs.renameSync(DECISIONS_FILE, DECISIONS_FILE + '.1');
+    }
+  } catch {
+    // Rotation is best-effort; never block appending.
+  }
   const text = records.map(record => JSON.stringify(record)).join('\n') + '\n';
   fs.appendFileSync(DECISIONS_FILE, text, 'utf-8');
 }
