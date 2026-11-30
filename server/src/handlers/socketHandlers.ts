@@ -7,6 +7,7 @@ import { GameRoom } from '../services/GameRoom';
 import { createUser, findUserByUsername, findUserById, saveGameRecord } from '../db/database';
 import { fetchAvailableAiModels, normalizeAiSelection } from '../engine/llmAi';
 import { normalizeDifficulty } from '../engine/aiDifficulty';
+import { runCoachAnalysis } from '../engine/aiCoach';
 import { GamePhase, type AiProvider } from '../../../shared/types';
 
 const JWT_SECRET = 'oowsp-game-server-secret-2024';
@@ -17,6 +18,8 @@ const roomManager = new RoomManager();
 const WAITING_ROOM_REAP_DELAY = 60000;
 const PLAYING_ROOM_REAP_DELAY = 180000;
 const roomReapTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+// Per-user cooldown for the AI coach (each click triggers a paid cloud call).
+const coachLastCallByUser: Map<string, number> = new Map();
 
 function cancelRoomReap(roomId: string) {
   const timer = roomReapTimers.get(roomId);
@@ -372,6 +375,39 @@ export function setupSocketHandlers(io: Server) {
       if (!result.success) socket.emit('error', { message: result.error });
     });
 
+
+    socket.on('coach_analyze', async (data: { token?: string; games?: number; decisions?: number }) => {
+      if (!socket.userId) {
+        socket.emit('coach_error', { message: '请先登录' });
+        return;
+      }
+      const cooldownMs = (Number(process.env.COACH_COOLDOWN_SEC) || 60) * 1000;
+      const key = socket.userId;
+      const now = Date.now();
+      const last = coachLastCallByUser.get(key) || 0;
+      if (now - last < cooldownMs) {
+        socket.emit('coach_error', { message: `请求过于频繁，请 ${Math.ceil((cooldownMs - (now - last)) / 1000)} 秒后再试` });
+        return;
+      }
+      // Reserve the slot immediately so concurrent clicks cannot double-charge.
+      coachLastCallByUser.set(key, now);
+      socket.emit('coach_progress', { message: '正在调用云端模型分析…' });
+      try {
+        const result = await runCoachAnalysis({ token: data?.token, games: data?.games, decisions: data?.decisions });
+        if (result.ok) {
+          socket.emit('coach_result', { report: result.report, raw: result.raw, meta: result.meta });
+        } else {
+          // A rejected request (bad token / no data) should not consume the
+          // cooldown, so the user can fix and retry.
+          coachLastCallByUser.set(key, last);
+          socket.emit('coach_error', { message: result.error || '分析失败' });
+        }
+      } catch (error: any) {
+        coachLastCallByUser.set(key, last);
+        console.error('[coach] analysis failed', error?.message || error);
+        socket.emit('coach_error', { message: error?.message || '分析失败' });
+      }
+    });
 
     socket.on('disconnect', () => {
       handleLeaveRoom(socket, io, true);

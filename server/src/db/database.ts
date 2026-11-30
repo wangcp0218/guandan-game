@@ -125,3 +125,25 @@ export function appendAiDecisions(records: Record<string, unknown>[]) {
   const text = records.map(record => JSON.stringify(record)).join('\n') + '\n';
   fs.appendFileSync(DECISIONS_FILE, text, 'utf-8');
 }
+
+/** Most recent per-round game records (newest last), capped to `limit`. */
+export function readGameRecords(limit = 100): any[] {
+  const records = readJson(RECORDS_FILE);
+  return limit > 0 ? records.slice(-limit) : records;
+}
+
+/** Most recent AI decision detail lines (newest last), capped to `limit`. */
+export function readAiDecisions(limit = 300): any[] {
+  ensureDb();
+  try {
+    if (!fs.existsSync(DECISIONS_FILE)) return [];
+    const lines = fs.readFileSync(DECISIONS_FILE, 'utf-8').split('\n').filter(Boolean);
+    const parsed: any[] = [];
+    for (const line of lines) {
+      try { parsed.push(JSON.parse(line)); } catch { /* skip malformed line */ }
+    }
+    return limit > 0 ? parsed.slice(-limit) : parsed;
+  } catch {
+    return [];
+  }
+}

@@ -191,6 +191,7 @@ export default function Lobby() {
           <span style={styles.version}>版本 {GIT_VERSION}</span>
         </div>
         <div style={styles.headerActions}>
+          <button className="btn-secondary" onClick={() => navigate('/coach')}>AI 教练</button>
           <button className="btn-secondary" onClick={refreshRooms}>刷新</button>
           <button className="btn-danger" onClick={handleLogout}>退出登录</button>
         </div>

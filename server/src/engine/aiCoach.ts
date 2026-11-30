@@ -1,0 +1,172 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { HW_AI_MODEL } from './llmAi';
+import { readAiDecisions, readGameRecords } from '../db/database';
+
+/**
+ * Server-side "AI coach": reads recorded match + decision data from local files,
+ * sends a compact summary to the cloud LLM (HWCloud gateway) and returns a
+ * structured analysis that the web UI displays and can be downloaded.
+ *
+ * Access is gated by a shared passphrase in `COACH_TOKEN`; when that env var is
+ * unset the feature is disabled. All model access reuses the HWCloud env config.
+ */
+
+const COACH_DIR = path.join(process.cwd(), 'data', 'coach-reports');
+
+function coachProvider() {
+  const baseUrl = (process.env.COACH_BASE_URL || process.env.HWCLOUD_BASE_URL || 'https://www.fueternal.com/api/v1')
+    .replace(/\/+$/, '');
+  const apiKey = process.env.COACH_API_KEY || process.env.HWCLOUD_API_KEY || '';
+  const model = process.env.COACH_MODEL || process.env.HWCLOUD_MODEL || HW_AI_MODEL;
+  return { baseUrl, apiKey, model };
+}
+
+export function coachEnabled(): boolean {
+  return Boolean(process.env.COACH_TOKEN);
+}
+
+export function verifyCoachToken(token: unknown): { ok: boolean; error?: string } {
+  const expected = process.env.COACH_TOKEN;
+  if (!expected) return { ok: false, error: 'AI 教练未启用（服务器未配置 COACH_TOKEN）' };
+  if (typeof token !== 'string' || !token) return { ok: false, error: '请输入访问口令' };
+  if (token !== expected) return { ok: false, error: '访问口令错误' };
+  return { ok: true };
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+/** Prefer decisions where the model was corrected or diverged from local, then
+ * non-forced decisions; keep up to `limit`, preferring the most recent. */
+export function selectKeyDecisions(decisions: any[], limit: number): any[] {
+  const isKey = (d: any) => d && (d.corrected === true
+    || d.divergence != null || (Array.isArray(d.corrections) && d.corrections.length > 0));
+  const key = decisions.filter(isKey);
+  const rest = decisions.filter(d => !isKey(d) && d && d.source !== 'forced');
+  const keepKey = key.slice(-limit);
+  const need = limit - keepKey.length;
+  const keepRest = need > 0 ? rest.slice(-need) : [];
+  return [...keepRest, ...keepKey];
+}
+
+function summarizeRecord(r: any) {
+  return {
+    round: r.round_number ?? null,
+    difficulty: r.ai_difficulty ?? null,
+    composition: r.composition ?? null,
+    winner_team: r.winner_team ?? null,
+    final_level: r.final_level ?? null,
+    seats: Array.isArray(r.seats)
+      ? r.seats.map((s: any) => ({ seat: s.seatIndex, ai: Boolean(s.isAI) })) : null,
+    created_at: r.created_at ?? null,
+  };
+}
+
+function summarizeDecision(d: any) {
+  return {
+    seat: d.seat ?? null,
+    difficulty: d.difficulty ?? null,
+    source: d.source ?? null,
+    action: d.action ?? null,
+    corrected: Boolean(d.corrected),
+    corrections: d.corrections ?? [],
+    divergence: d.divergence ?? null,
+    handSize: d.handSize ?? null,
+    elapsedMs: d.elapsedMs ?? null,
+  };
+}
+
+export function buildCoachPrompt(records: any[], decisions: any[]): { system: string; user: string } {
+  const system = `你是四人两队掼蛋的 AI 策略分析教练。基于给出的"近期对局汇总"和"AI 决策明细"（均为本地规则 AI 的公开决策，可能是人机或人对局），分析本地 AI 决策逻辑可优化之处。要求：①只依据给定数据，不臆造牌局与手牌；②按优先级列出问题，每条给出 problem（问题）、evidence（数据证据）、suggestion（可落地的规则化建议）、expected_gain（预期收益）、confidence（高/中/低）；③指出可能过拟合或证据不足的地方。只输出 JSON，格式：{"summary":string,"issues":[{"problem":string,"evidence":string,"suggestion":string,"expected_gain":string,"confidence":string}],"risks":string[]}。`;
+  const user = `近期对局汇总(${records.length}条)：\n${JSON.stringify(records.map(summarizeRecord))}\n\nAI 决策明细(${decisions.length}条)：\n${JSON.stringify(decisions.map(summarizeDecision))}\n\n请输出上述 JSON。`;
+  return { system, user };
+}
+
+export interface CoachResult {
+  ok: boolean;
+  error?: string;
+  report?: any;
+  raw?: string;
+  meta?: any;
+}
+
+export async function runCoachAnalysis(input: {
+  token?: unknown; games?: unknown; decisions?: unknown;
+}): Promise<CoachResult> {
+  const check = verifyCoachToken(input.token);
+  if (!check.ok) return { ok: false, error: check.error };
+
+  const cfg = coachProvider();
+  if (!cfg.apiKey) return { ok: false, error: '服务器未配置云端模型 API Key（HWCLOUD_API_KEY）' };
+
+  const maxGamesCap = clampInt(process.env.COACH_MAX_GAMES, 1, 100, 30);
+  const maxDecisionsCap = clampInt(process.env.COACH_MAX_DECISIONS, 1, 500, 120);
+  const games = clampInt(input.games, 1, maxGamesCap, 10);
+  const decisionBudget = clampInt(input.decisions, 1, maxDecisionsCap, 60);
+
+  const records = readGameRecords(games);
+  const decisions = selectKeyDecisions(readAiDecisions(decisionBudget * 4), decisionBudget);
+  if (!records.length && !decisions.length) {
+    return { ok: false, error: '暂无可分析的对局数据（先打几局产生记录）' };
+  }
+
+  const { system, user } = buildCoachPrompt(records, decisions);
+  const started = performance.now();
+  const controller = new AbortController();
+  const timeout = Number(process.env.COACH_TIMEOUT_MS) || 60000;
+  const timer = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    const body: Record<string, unknown> = {
+      model: cfg.model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      max_tokens: Number(process.env.COACH_MAX_OUTPUT_TOKENS) || 4096,
+      thinking: { type: 'disabled' },
+      response_format: { type: 'json_object' },
+    };
+    const response = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!response.ok) return { ok: false, error: `云端模型返回 HTTP ${response.status}` };
+    const data: any = await response.json();
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) return { ok: false, error: '云端模型返回空内容' };
+
+    let report: any;
+    try { report = JSON.parse(content); } catch { report = { summary: content }; }
+    const meta = {
+      model: cfg.model,
+      games: records.length,
+      decisions: decisions.length,
+      elapsedMs: Math.round(performance.now() - started),
+      promptChars: system.length + user.length,
+    };
+    saveCoachReport({ meta, report });
+    return { ok: true, report, raw: content, meta };
+  } catch (error: any) {
+    const message = error?.name === 'AbortError' ? `云端模型超时（>${timeout}ms）` : `分析失败：${error?.message || error}`;
+    return { ok: false, error: message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function saveCoachReport(payload: { meta: any; report: any }) {
+  try {
+    fs.mkdirSync(COACH_DIR, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    fs.writeFileSync(path.join(COACH_DIR, `coach-${stamp}.json`), JSON.stringify(payload, null, 2), 'utf-8');
+  } catch {
+    // Saving is best-effort; the client still receives the report over the socket.
+  }
+}
