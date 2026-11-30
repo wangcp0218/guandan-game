@@ -2,5 +2,8 @@
   "name": "oowsp",
   "version": "1.0.0",
   "private": true,
-  "workspaces": ["client", "server", "shared"]
+  "workspaces": ["client", "server", "shared"],
+  "scripts": {
+    "benchmark:tournament": "npm run build -w server && node scripts/ai-tournament.cjs"
+  }
 }

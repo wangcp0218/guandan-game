@@ -55,6 +55,18 @@ test('saveGameRecord and updateUserLevel persist to JSON files', async () => {
     assert.equal(lines.length, 2);
     assert.equal(JSON.parse(lines[0]).seat, 0);
     assert.equal(JSON.parse(lines[1]).action, 'PASS');
+
+    // Rotation: with a tiny cap the existing file rotates to `.1` on next append.
+    process.env.OOWSP_DECISIONS_MAX_BYTES = '10';
+    try {
+      db.appendAiDecisions([{ seat: 1, action: 'pair:7:2' }]);
+      assert.equal(fs.existsSync(decisionsPath + '.1'), true);
+      const afterRotate = fs.readFileSync(decisionsPath, 'utf-8').trim().split('\n');
+      assert.equal(afterRotate.length, 1);
+      assert.equal(JSON.parse(afterRotate[0]).action, 'pair:7:2');
+    } finally {
+      delete process.env.OOWSP_DECISIONS_MAX_BYTES;
+    }
   } finally {
     process.chdir(originalCwd);
     fs.rmSync(dir, { recursive: true, force: true });

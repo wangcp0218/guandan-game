@@ -5,13 +5,17 @@ import { EvaluationPolicy, seededRandom, shuffledDeal, simulatePolicyRound } fro
 import type { AiStrategyMemory, AiStrategyPlan } from './llmAi';
 
 // npm run benchmark:ai -w server -- deals candidate baseline seed [baseline-ai.js]
-// Modes: rules (fast heuristic), local (full decision, no network), model (live).
-function policy(engine: typeof current, mode: string, calls: Record<string, number>, seed: number): EvaluationPolicy {
+// Modes: rules (fast heuristic), local (full decision, no network),
+// model (live). Optional ':low|:normal|:high' selects a pure-local difficulty,
+// e.g. local:high vs local:low.
+function policy(engine: typeof current, modeSpec: string, calls: Record<string, number>, seed: number): EvaluationPolicy {
+  const [mode, difficulty] = modeSpec.split(':');
   if (mode === 'rules') return engine.findBestPlay;
-  if (!['local', 'model'].includes(mode)) throw new Error('Unknown policy: ' + mode);
+  if (!['local', 'model'].includes(mode)) throw new Error('Unknown policy: ' + modeSpec);
   const memory = new Map<number, AiStrategyMemory>();
   return async (hand, trick, free, level, ctx) => {
     const seat = ctx.selfSeatIndex;
+    if (difficulty === 'low' || difficulty === 'normal' || difficulty === 'high') ctx.difficulty = difficulty;
     ctx.strategyMemory = memory.get(seat);
     let plan: AiStrategyPlan | undefined;
     // This CLI runs one decision at a time in its own process. Also seed older
@@ -73,7 +77,7 @@ async function main() {
   const [count = '4', candidate = 'local', baseline = 'rules', seedArg = '20260916', file] = process.argv.slice(2);
   const deals = Number(count), seed = Number(seedArg);
   if (!Number.isSafeInteger(deals) || deals < 1 || !Number.isSafeInteger(seed)) throw new Error('Invalid deals or seed');
-  if ([candidate, baseline].includes('model')
+  if ([candidate, baseline].some(spec => spec.split(':')[0] === 'model')
     && !(process.env.LOCAL_LLM_API_KEY || process.env.HWCLOUD_API_KEY)) {
     throw new Error('Model evaluation requires configured provider credentials');
   }
