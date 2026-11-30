@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore, useGameStore } from '../stores/gameStore';
 import { getSocket } from '../hooks/useSocket';
-import { AiDifficulty, AiProvider, GamePhase, RoomInfo } from '../sharedTypes';
+import { AiDifficulty, GamePhase, RoomInfo } from '../sharedTypes';
 import { GIT_VERSION } from '../buildInfo';
 
 function defaultRoomName() {
@@ -11,17 +11,7 @@ function defaultRoomName() {
   return `${pad(now.getMonth() + 1)}月${pad(now.getDate())}日 ${pad(now.getHours())}:${pad(now.getMinutes())}牌局`;
 }
 
-const LOCAL_AI_MODEL = 'Qwen3.8-27';
-const DEFAULT_HWCLOUD_MODEL = 'HW-deepseek-v4.1-flash-1017';
-const PROVIDER_LABELS: Record<AiProvider, string> = { hwcloud: 'HWCloud', local: 'Local' };
 const DIFFICULTY_LABELS: Record<AiDifficulty, string> = { low: '低', normal: '中', high: '高' };
-
-function filterSelectableModels(provider: AiProvider, models: string[]) {
-  return Array.from(new Set(models.filter(model => provider === 'hwcloud'
-    ? model === DEFAULT_HWCLOUD_MODEL
-    : model === LOCAL_AI_MODEL
-  )));
-}
 
 export default function Lobby() {
   const [rooms, setRooms] = useState<RoomInfo[]>([]);
@@ -32,12 +22,6 @@ export default function Lobby() {
   const [roomPass, setRoomPass] = useState('');
   const [joinPass, setJoinPass] = useState('');
   const [info, setInfo] = useState('');
-  const [aiProvider, setAiProvider] = useState<AiProvider>('hwcloud');
-  const [aiModel, setAiModel] = useState(DEFAULT_HWCLOUD_MODEL);
-  const [aiModels, setAiModels] = useState<string[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsError, setModelsError] = useState('');
-  const modelRequestId = useRef(0);
   const navigate = useNavigate();
   const { username, userId, isLoggedIn, token, logout } = useAuthStore();
   const { reset } = useGameStore();
@@ -81,55 +65,19 @@ export default function Lobby() {
     };
     socket.on('room_created', onRoomCreated);
 
-    const onAiModelsResult = (data: {
-      provider: AiProvider;
-      requestId?: number;
-      models: string[];
-      error?: string;
-    }) => {
-      if (data.requestId !== modelRequestId.current) return;
-      const selectableModels = filterSelectableModels(data.provider, data.models);
-      setModelsLoading(false);
-      setModelsError(data.error || '');
-      setAiModels(selectableModels);
-      if (selectableModels.length > 0) {
-        const preferred = data.provider === 'hwcloud'
-          ? (selectableModels.includes(DEFAULT_HWCLOUD_MODEL) ? DEFAULT_HWCLOUD_MODEL : selectableModels[0])
-          : LOCAL_AI_MODEL;
-        setAiModel(current => selectableModels.includes(current)
-          ? current
-          : preferred
-        );
-      } else {
-        setAiModel('');
-      }
-    };
-    socket.on('ai_models_result', onAiModelsResult);
-
     return () => {
       socket.off('room_list', onRoomList);
       socket.off('room_joined', onRoomJoined);
       socket.off('spectator_joined', onSpectatorJoined);
       socket.off('error', onError);
       socket.off('room_created', onRoomCreated);
-      socket.off('ai_models_result', onAiModelsResult);
     };
   }, []);
-
-  const loadAiModels = (provider: AiProvider) => {
-    const requestId = ++modelRequestId.current;
-    setModelsLoading(true);
-    setModelsError('');
-    setAiModels([]);
-    setAiModel('');
-    getSocket()?.emit('get_ai_models', { provider, requestId });
-  };
 
   const openCreateRoom = () => {
     setRoomName(defaultRoomName());
     setShowCreate(true);
     setInfo('');
-    loadAiModels(aiProvider);
   };
 
   const [maxRounds, setMaxRounds] = useState(0);
@@ -146,10 +94,7 @@ export default function Lobby() {
     socket?.emit('create_room', {
       name: roomName,
       password: roomPass,
-      aiProvider,
-      aiModel,
       maxRounds, maxMinutes, tripleDoublePenalty,
-      aiUseLLM: false,
       difficulty: aiDifficulty,
     });
   };
@@ -225,41 +170,6 @@ export default function Lobby() {
                 <label style={styles.fieldLabel}>比赛最多副数（0不限）<input type="number" min="0" max="10000" value={maxRounds} onChange={e => setMaxRounds(Number(e.target.value))} /></label>
                 <label style={styles.fieldLabel}>比赛分钟数（0不限，打完当前副结算）<input type="number" min="0" max="10000" value={maxMinutes} onChange={e => setMaxMinutes(Number(e.target.value))} /></label>
                 <label style={styles.fieldLabel}><span><input type="checkbox" checked={tripleDoublePenalty} onChange={e => setTripleDoublePenalty(e.target.checked)} />连续三副双上退2级（地方玩法）</span></label>
-                <label style={styles.fieldLabel}>
-                  <span>模型提供商</span>
-                  <select
-                    value={aiProvider}
-                    onChange={(e) => {
-                      const provider = e.target.value as AiProvider;
-                      setAiProvider(provider);
-                      setAiModel('');
-                      loadAiModels(provider);
-                    }}
-                    style={styles.select}
-                  >
-                    <option value="hwcloud">HWCloud</option>
-                    <option value="local">Local (192.168.150.51)</option>
-                  </select>
-                </label>
-                <label style={styles.fieldLabel}>
-                  <span>模型</span>
-                  <select
-                    value={aiModel}
-                    onChange={(e) => setAiModel(e.target.value)}
-                    style={styles.select}
-                    disabled={modelsLoading || aiModels.length === 0}
-                  >
-                    {modelsLoading && <option value="">正在获取模型...</option>}
-                    {!modelsLoading && aiModels.length === 0 && <option value="">暂无可用模型</option>}
-                    {aiModels.map(model => <option key={model} value={model}>{model}</option>)}
-                  </select>
-                </label>
-                {modelsError && (
-                  <div style={styles.modelError}>
-                    <span>{modelsError}</span>
-                    <button type="button" className="btn-secondary" onClick={() => loadAiModels(aiProvider)}>重试</button>
-                  </div>
-                )}
                 <label style={styles.fieldLabel}>
                   <span>AI 难度（纯本地引擎）</span>
                   <select
