@@ -8,7 +8,7 @@
 | 项 | 值 |
 |---|---|
 | 系统 | Debian 13 (trixie), x86_64 |
-| 部署用户 | `fes`（在 `sudo` 组，**sudo 需密码**，无密码免密 `sudo -n` 不可用） |
+| 部署用户 | `fes`（`sudo` 组；**已配置限定免密**：`/etc/sudoers.d/oowsp-deploy` 仅允许 oowsp 的 `systemctl restart/start/stop/is-active/status` 免密，`sudo -n systemctl is-active oowsp` 已验证） |
 | Node / npm | v24.21.0 / 11.19.0 |
 | git | **未安装**（服务器端只能源码 tar 部署，不能 git checkout） |
 | 程序目录 | `/home/fes/oowsp`（**不是 git 仓库**，为解包目录） |
@@ -32,10 +32,11 @@
 cd /Users/wangcp/Downloads/game-gd
 # 必须在 main（或要发布的分支）且工作区干净
 git status --short --branch
-SUDO_PASSWORD='Fes.123$' \
 SSH_KEY_PATH="$HOME/.ssh/id_ed25519_oowsp_deploy" \
 ./deploy/deploy.sh
 ```
+
+> `fes` 已配置 oowsp 相关 systemctl 的免密 sudo，故无需 `SUDO_PASSWORD`。若换到没有免密 sudo 的账户，可再加 `SUDO_PASSWORD='...'`（经 stdin 传给 `sudo -S`，不落盘/不进命令行）。
 
 `deploy.sh` 会依次：
 1. Preflight：`git diff --check` + 工作区干净校验；
@@ -43,7 +44,7 @@ SSH_KEY_PATH="$HOME/.ssh/id_ed25519_oowsp_deploy" \
 3. 本地 `build -w server/client`（仅类型检查，产物不打包）；
 4. 打包源码（排除 `node_modules/dist/.git/.env*/data`）并上传；
 5. 服务器：清理 `._*` macOS 残留 → **备份 `data/` 到 `/home/fes/oowsp-data-backup-<ts>.tar.gz`** → 解包 → `npm install` → 真机 x86 构建；
-6. `sudo -S systemctl restart oowsp`（`SUDO_PASSWORD` 经 stdin 传给 sudo，**不落盘、不进命令行**）；
+6. `sudo -n systemctl restart oowsp`（`fes` 已免密；无免密时可用 `SUDO_PASSWORD` 经 stdin 传给 `sudo -S`，**不落盘、不进命令行**）；
 7. 验证 `systemctl is-active` + `HTTP 200` + 打印部署版本。
 
 > 注意：第 5 步在真机重建 dist；本机构建只是为了提前 type-check（本地 arm64 与服务器 x86 不能互用产物）。
@@ -91,6 +92,8 @@ cd /home/fes && tar czf /home/fes/oowsp-backups/pre-deploy-$(date +%Y%m%d-%H%M%S
 
 ## 7. 一次性清理：线上残留旧源文件
 
+> 状态：**已于 2026-11-30 执行完成**——3 个文件已备份到 `/home/fes/oowsp-backups/stale-src-20261130-133352.tar.gz` 后删除，`npm run build -w server` 原地重建通过，**未重启服务**（运行中的 dist 本就不含这些文件，无功能变化），数据完好。以下命令保留备查。
+
 服务器 `/home/fes/oowsp` 曾经历多次 tar 覆盖部署，`server/src` 里残留了 main 分支没有的旧文件（当前可编译、属惰性，但建议清理）：
 - `server/src/db/replays.ts`
 - `server/src/env.ts`
@@ -110,6 +113,19 @@ ssh -i ~/.ssh/id_ed25519_oowsp_deploy fes@192.168.150.34 'set -e
 
 ## 8. 已知边界 / 后续改进（P1+）
 
-- **服务器非 git 仓库**：无法保证"线上=某提交"。彻底方案是安装 git、把 `/home/fes/oowsp` 改为干净 clone + 部署时 `git fetch && git reset --hard`；本阶段未做（改造成本/风险较高）。
-- **`fes` 无免密 sudo**：通过 `SUDO_PASSWORD` 解决；若要免交互 CI，可加 `/etc/sudoers.d/oowsp-deploy` 限定 `NOPASSWD: /usr/bin/systemctl restart oowsp`（需 root 谨慎操作并 `visudo -c` 校验）。
+- **`fes` 免密 sudo**：已解决。`/etc/sudoers.d/oowsp-deploy` 仅授权 oowsp 的 systemctl 命令（`visudo -c` 校验通过），`deploy.sh` 无需再传 `SUDO_PASSWORD`。
 - **纯内存房间**：重启即丢进行中的牌局，属当前架构限制。
+
+### 8.1 「服务器改 git 干净部署」评估（P1，结论：暂缓）
+
+目标：让"线上 = 某提交"可证明、消除 tar 覆盖残留。评估结果：
+
+| 维度 | 现状（源码 tar + 版本戳） | 改为 git clone 部署 |
+|---|---|---|
+| 可追溯性 | 依赖 `.build-version` 戳（已修复不再失真） | 可直接 `git rev-parse`，强一致 |
+| 残留文件 | tar 覆盖不删旧文件（本次已手工清理，脚本清 `._*`） | `git reset --hard` 自动清理 |
+| 前置改造 | 无 | 服务器需 **安装 git**（当前未装）、`/home/fes/oowsp` 迁移为 clone、分离 `data/` 与 `.env.production`、调整 systemd 与部署脚本 |
+| 风险 | 低 | 中：迁移/权限/环境文件分离若处理不当会影响现网 |
+| 结论 | **保留** | **暂缓**，建议作为独立任务、单独维护窗口实施 |
+
+建议实施方案（未来）：`apt-get install -y git` → 将 `/home/fes/oowsp` 数据(`data/`)与环境(`.env.production`)移到仓库外 → `git clone <repo> /home/fes/oowsp-app` 软链或改 systemd `WorkingDirectory` → 部署改为 `git fetch && git reset --hard && npm ci && build && restart`。完成后可删除 `deploy.sh` 的 tar 逻辑。
