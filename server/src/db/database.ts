@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 const DB_DIR = path.join(process.cwd(), 'data');
 const USERS_FILE = path.join(DB_DIR, 'users.json');
 const RECORDS_FILE = path.join(DB_DIR, 'records.json');
+const DECISIONS_FILE = path.join(DB_DIR, 'ai-decisions.jsonl');
 
 function ensureDb() {
   if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
@@ -53,26 +54,64 @@ export function updateUserLevel(id: string, level: number) {
   }
 }
 
-export function saveGameRecord(record: {
+export interface SeatRecord {
+  id: string;
+  name?: string;
+  isAI: boolean;
+  seatIndex: number;
+  level?: number;
+}
+
+export interface GameRecordInput {
   id: string;
   roomId: string;
   playerIds: string[];
   winnerTeam: number;
   finalLevel: number;
   rankingJson: string;
-}) {
+  roundNumber?: number;
+  aiDifficulty?: string;
+  aiProvider?: string;
+  aiModel?: string;
+  composition?: string;
+  seats?: SeatRecord[];
+  startedAt?: number;
+  endedAt?: number;
+  durationMs?: number;
+}
+
+export function saveGameRecord(record: GameRecordInput) {
   const records = readJson(RECORDS_FILE);
+  const ids = record.playerIds;
   records.push({
     id: record.id,
     room_id: record.roomId,
-    player1_id: record.playerIds[0],
-    player2_id: record.playerIds[1],
-    player3_id: record.playerIds[2],
-    player4_id: record.playerIds[3],
+    player1_id: ids[0] ?? null,
+    player2_id: ids[1] ?? null,
+    player3_id: ids[2] ?? null,
+    player4_id: ids[3] ?? null,
     winner_team: record.winnerTeam,
     final_level: record.finalLevel,
     ranking_json: record.rankingJson,
+    round_number: record.roundNumber ?? null,
+    ai_difficulty: record.aiDifficulty ?? null,
+    ai_provider: record.aiProvider ?? null,
+    ai_model: record.aiModel ?? null,
+    composition: record.composition ?? null,
+    seats: record.seats ?? null,
+    started_at: record.startedAt ?? null,
+    ended_at: record.endedAt ?? null,
+    duration_ms: record.durationMs ?? null,
     created_at: new Date().toISOString(),
   });
   writeJson(RECORDS_FILE, records);
+}
+
+/** Append AI decision detail lines (JSONL). Append-only so a long game never
+ * rewrites the whole file; one line per AI decision, no other players' hands. */
+export function appendAiDecisions(records: Record<string, unknown>[]) {
+  if (!records.length) return;
+  ensureDb();
+  const text = records.map(record => JSON.stringify(record)).join('\n') + '\n';
+  fs.appendFileSync(DECISIONS_FILE, text, 'utf-8');
 }

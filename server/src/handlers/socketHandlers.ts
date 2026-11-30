@@ -6,6 +6,7 @@ import { RoomManager } from '../services/RoomManager';
 import { GameRoom } from '../services/GameRoom';
 import { createUser, findUserByUsername, findUserById, saveGameRecord } from '../db/database';
 import { fetchAvailableAiModels, normalizeAiSelection } from '../engine/llmAi';
+import { normalizeDifficulty } from '../engine/aiDifficulty';
 import { GamePhase, type AiProvider } from '../../../shared/types';
 
 const JWT_SECRET = 'oowsp-game-server-secret-2024';
@@ -131,19 +132,21 @@ export function setupSocketHandlers(io: Server) {
       }
     });
 
-    socket.on('create_room', (data: { name: string; password?: string; aiProvider?: AiProvider; aiModel?: string; maxRounds?: number; maxMinutes?: number; tripleDoublePenalty?: boolean; aiUseLLM?: boolean }) => {
+    socket.on('create_room', (data: { name: string; password?: string; aiProvider?: AiProvider; aiModel?: string; maxRounds?: number; maxMinutes?: number; tripleDoublePenalty?: boolean; aiUseLLM?: boolean; difficulty?: string }) => {
       if (!socket.userId) {
         socket.emit('error', { message: '请先登录' });
         return;
       }
       const aiModelSelection = normalizeAiSelection(data.aiProvider, data.aiModel);
-      const aiUseLLM = data.aiUseLLM !== false;
+      // Pure-local difficulty tiers are the default. LLM decisions are opt-in.
+      const aiUseLLM = data.aiUseLLM === true;
+      const difficulty = normalizeDifficulty(data.difficulty);
       // A model is only required when the room actually uses LLM decisions.
       if (aiUseLLM && !aiModelSelection.model) {
         socket.emit('error', { message: '请选择 AI 模型' });
         return;
       }
-      const room = roomManager.createRoom(data.name, socket.userId, data.password || '', aiModelSelection, aiUseLLM);
+      const room = roomManager.createRoom(data.name, socket.userId, data.password || '', aiModelSelection, aiUseLLM, difficulty);
       const bounded = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 10000 ? value : 0;
       room.competition = { maxRounds: bounded(data.maxRounds), maxMinutes: bounded(data.maxMinutes), tripleDoublePenalty: data.tripleDoublePenalty === true };
       socket.emit('room_created', room.toRoomInfo());

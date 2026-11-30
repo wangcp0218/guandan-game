@@ -27,6 +27,10 @@ test('saveGameRecord and updateUserLevel persist to JSON files', async () => {
       winnerTeam: 0,
       finalLevel: 6,
       rankingJson: JSON.stringify([{ playerId: 'a', rank: 1 }]),
+      roundNumber: 3,
+      aiDifficulty: 'high',
+      composition: 'human-ai',
+      seats: [{ id: 'a', isAI: false, seatIndex: 0 }],
     });
 
     const recordsPath = path.join(dir, 'data', 'records.json');
@@ -38,6 +42,19 @@ test('saveGameRecord and updateUserLevel persist to JSON files', async () => {
     assert.equal(records[0].final_level, 6);
     assert.equal(records[0].player1_id, 'a');
     assert.equal(records[0].player4_id, 'd');
+    assert.equal(records[0].round_number, 3);
+    assert.equal(records[0].ai_difficulty, 'high');
+    assert.equal(records[0].composition, 'human-ai');
+
+    db.appendAiDecisions([
+      { seat: 0, action: 'single:5:1', difficulty: 'high' },
+      { seat: 2, action: 'PASS', difficulty: 'high' },
+    ]);
+    const decisionsPath = path.join(dir, 'data', 'ai-decisions.jsonl');
+    const lines = fs.readFileSync(decisionsPath, 'utf-8').trim().split('\n');
+    assert.equal(lines.length, 2);
+    assert.equal(JSON.parse(lines[0]).seat, 0);
+    assert.equal(JSON.parse(lines[1]).action, 'PASS');
   } finally {
     process.chdir(originalCwd);
     fs.rmSync(dir, { recursive: true, force: true });

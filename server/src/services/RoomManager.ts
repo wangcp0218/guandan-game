@@ -1,5 +1,5 @@
 import { GameRoom } from './GameRoom';
-import { AiModelSelection, RoomInfo } from '../../../shared/types';
+import { AiDifficulty, AiModelSelection, RoomInfo } from '../../../shared/types';
 import { DEFAULT_AI_SELECTION } from '../engine/llmAi';
 
 export class RoomManager {
@@ -11,8 +11,9 @@ export class RoomManager {
     password: string = '',
     aiModelSelection: AiModelSelection = DEFAULT_AI_SELECTION,
     aiUseLLM: boolean = true,
+    difficulty: AiDifficulty = 'normal',
   ): GameRoom {
-    const room = new GameRoom(name, ownerId, password, aiModelSelection, aiUseLLM);
+    const room = new GameRoom(name, ownerId, password, aiModelSelection, aiUseLLM, difficulty);
     this.rooms.set(room.id, room);
     return room;
   }

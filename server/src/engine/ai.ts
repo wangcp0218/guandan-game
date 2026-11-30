@@ -9,6 +9,7 @@ import type { AiDecisionContext, AiStrategyPlan } from './llmAi';
 import { analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildTeamPlan, buildTeamRoutes, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickGain, decisionTempo, enforceReportedNextPlayerMaximum, passPosition, publicControlEvidence, rankBombChanges, resourceCost, tailControlCost } from './aiAnalysis';
 import { improvesTrickRoute } from './aiAnalysis';
 import type { DecisionAnalysis, SampleResult, TeamPlan, PublicKnowledge } from './aiAnalysis';
+import { resolveDifficultyProfile } from './aiDifficulty';
 
 export { enforceReportedNextPlayerMaximum, passPosition } from './aiAnalysis';
 
@@ -903,6 +904,10 @@ export function scorePass(
     && last.rank === level && looseJoker && (groupedRanks >= 2 || canFeedPartner)) {
     score -= 250 * roundStake(context);
   }
+  // Difficulty tunes how eager the local engine is to contest: a lower tier
+  // passes more often, a higher tier contests more. 'normal' contributes 0 so
+  // existing behaviour is unchanged.
+  score += resolveDifficultyProfile(context.difficulty).passBias;
   return score;
 }
 
@@ -1507,6 +1512,16 @@ export async function findSmartPlay(
   }
   legalPlays = dedupeStrategicPlays(removeWastefulWildRealizations(legalPlays, currentLevel));
   if (isFreePlay) legalPlays = pruneOpeningWildLeads(legalPlays, hand, currentLevel, context);
+  // Pure-local difficulty: 'low' is a lightweight tier that skips the heavy
+  // analysis/rollout pipeline and plays the fast heuristic directly. Normal and
+  // high spend progressively more search budget (see DifficultyProfile).
+  const profile = resolveDifficultyProfile(context?.difficulty);
+  if (profile.lightweight) {
+    onDecision?.({ source: 'local', corrected: false });
+    return enforceTeamStrategy(
+      ruleResult, legalPlays, hand, lastPattern, isFreePlay, currentLevel, context,
+    );
+  }
   // Skip strategic analysis only when there is genuinely no choice. During a
   // follow, PASS is also legal and even one playable bomb is a real decision.
   if (isForcedAiDecision(legalPlays.length, isFreePlay)) {
@@ -1531,15 +1546,16 @@ export async function findSmartPlay(
     orderCandidates(legalPlays, hand, currentLevel, isFreePlay, context, undefined, allPlays),
     currentLevel, allPlays,
   );
-  // Evaluation switch: paired play has not yet established non-inferiority.
-  const testTwoTricks = process.env.GUANDAN_TWO_TRICK_FORECAST === '1';
-  const planningDeadline = testTwoTricks ? performance.now() + 800 : 0;
+  // Pure-local difficulty controls how much search/simulation budget each tier
+  // spends. 'normal' reproduces the historical defaults.
+  const testTwoTricks = profile.twoTricks || process.env.GUANDAN_TWO_TRICK_FORECAST === '1';
+  const planningDeadline = testTwoTricks ? performance.now() + profile.planningMs : 0;
   const routeKeys = new Set(buildTeamRoutes(hand, allPlays, completeCompressed.plays,
     isFreePlay ? null : lastPattern, currentLevel, context, {}, generateLegalPlays)
     .flatMap(route => route.actionKey ? [route.actionKey] : []));
   const largeDeal = context && (hand.length > 10 || context.players.reduce((n, seat) => n + seat.cardCount, 0) > 24);
   const earlyForecast = largeDeal ? forecastTrick(hand, completeCompressed.plays, isFreePlay ? null : lastPattern,
-    currentLevel, context, generateLegalPlays, performance.now() + 150) : undefined;
+    currentLevel, context, generateLegalPlays, performance.now() + profile.forecastMs) : undefined;
   if (earlyForecast && completeCompressed.plays.length > MODEL_ACTION_LIMIT) {
     // Preserve alternatives with observed finish/denial potential before the
     // prompt cap. Local ordering breaks ties between physical realizations.
@@ -1571,11 +1587,12 @@ export async function findSmartPlay(
   ));
   const analysis = await analyzeDecision(
     hand, allPlays, legalPlays, isFreePlay ? null : lastPattern,
-    currentLevel, context, findBestPlay, { generateReplies: generateLegalPlays },
+    currentLevel, context, findBestPlay,
+    { generateReplies: generateLegalPlays, budgetMs: profile.budgetMs, maxSamples: profile.maxSamples },
   );
   if (context && analysis.simulation.samples < 8) {
     analysis.trickForecast = largeDeal ? earlyForecast : forecastTrick(hand, legalPlays, isFreePlay ? null : lastPattern,
-      currentLevel, context, generateLegalPlays, performance.now() + 150);
+      currentLevel, context, generateLegalPlays, performance.now() + profile.forecastMs);
   }
   if (context && isFreePlay && analysis.simulation.status === 'all_deals_policy_rollout'
     && analysis.teamRoutes?.some(route => route.goal === 'feed_partner')) {
