@@ -116,6 +116,20 @@ ssh -i ~/.ssh/id_ed25519_oowsp_deploy fes@192.168.150.34 'set -e
 - **`fes` 免密 sudo**：已解决。`/etc/sudoers.d/oowsp-deploy` 仅授权 oowsp 的 systemctl 命令（`visudo -c` 校验通过），`deploy.sh` 无需再传 `SUDO_PASSWORD`。
 - **纯内存房间**：重启即丢进行中的牌局，属当前架构限制。
 
+## 9. AI 教练（服务器端页面）
+
+大厅右上「AI 教练」入口 → `/coach` 页面。点击后由**服务器**读取最近对局汇总（`data/records.json`）与 AI 决策明细（`data/ai-decisions.jsonl`），发给云端模型（HWCloud）分析，结果显示在页面并可下载；同时存档到 `data/coach-reports/`。**开发机不参与运行。**
+
+`.env.production` 配置：
+- `COACH_TOKEN`：访问口令（**必填，未设置则功能禁用**）。
+- `COACH_MODEL`：默认取 `HWCLOUD_MODEL`（否则 `HW_AI_MODEL`）。
+- `COACH_MAX_GAMES`(默认 30) / `COACH_MAX_DECISIONS`(默认 120)：单次取样上限。
+- `COACH_COOLDOWN_SEC`(默认 60)：同一用户调用冷却。
+- `COACH_TIMEOUT_MS`(默认 60000) / `COACH_MAX_OUTPUT_TOKENS`(默认 4096)。
+- 复用 `HWCLOUD_BASE_URL` / `HWCLOUD_API_KEY`（或 `COACH_BASE_URL` / `COACH_API_KEY` 覆盖）。
+
+依赖 `data/ai-decisions.jsonl`（由「AI 难度+数据记录」PR 引入）。注意此功能会产生云端调用费用，已内置口令 + 限流。
+
 ### 8.1 「服务器改 git 干净部署」评估（P1，结论：暂缓）
 
 目标：让"线上 = 某提交"可证明、消除 tar 覆盖残留。评估结果：
