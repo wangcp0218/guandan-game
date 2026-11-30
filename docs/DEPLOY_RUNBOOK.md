@@ -127,6 +127,7 @@ ssh -i ~/.ssh/id_ed25519_oowsp_deploy fes@192.168.150.34 'set -e
 - `COACH_COOLDOWN_SEC`(默认 60)：同一用户调用冷却。
 - `COACH_TIMEOUT_MS`(默认 60000) / `COACH_MAX_OUTPUT_TOKENS`(默认 4096)。
 - 复用 `HWCLOUD_BASE_URL` / `HWCLOUD_API_KEY`（或 `COACH_BASE_URL` / `COACH_API_KEY` 覆盖）。
+- 教练页也可**按次指定** 模型 URL / API Key / 模型名（默认 HW 那套；API Key 留空=用服务器默认，避免把服务器密钥下发到浏览器）。
 
 依赖 `data/ai-decisions.jsonl`（由「AI 难度+数据记录」PR 引入）。注意此功能会产生云端调用费用，已内置口令 + 限流。
 

@@ -376,7 +376,7 @@ export function setupSocketHandlers(io: Server) {
     });
 
 
-    socket.on('coach_analyze', async (data: { token?: string; games?: number; decisions?: number }) => {
+    socket.on('coach_analyze', async (data: { token?: string; games?: number; decisions?: number; baseUrl?: string; apiKey?: string; model?: string }) => {
       if (!socket.userId) {
         socket.emit('coach_error', { message: '请先登录' });
         return;
@@ -393,7 +393,10 @@ export function setupSocketHandlers(io: Server) {
       coachLastCallByUser.set(key, now);
       socket.emit('coach_progress', { message: '正在调用云端模型分析…' });
       try {
-        const result = await runCoachAnalysis({ token: data?.token, games: data?.games, decisions: data?.decisions });
+        const result = await runCoachAnalysis({
+          token: data?.token, games: data?.games, decisions: data?.decisions,
+          baseUrl: data?.baseUrl, apiKey: data?.apiKey, model: data?.model,
+        });
         if (result.ok) {
           socket.emit('coach_result', { report: result.report, raw: result.raw, meta: result.meta });
         } else {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  buildCoachPrompt, coachEnabled, runCoachAnalysis, selectKeyDecisions, verifyCoachToken,
+  buildCoachPrompt, coachEnabled, resolveCoachProvider, runCoachAnalysis, selectKeyDecisions, verifyCoachToken,
 } from './aiCoach';
 
 test('verifyCoachToken enforces COACH_TOKEN', () => {
@@ -45,6 +45,40 @@ test('buildCoachPrompt embeds counts and the required JSON schema', () => {
   assert.match(system, /summary/);
   assert.match(user, /1条/);
   assert.match(user, /human-ai/);
+});
+
+test('resolveCoachProvider applies overrides and validates the URL', () => {
+  const saved = {
+    base: process.env.HWCLOUD_BASE_URL, key: process.env.HWCLOUD_API_KEY, model: process.env.HWCLOUD_MODEL,
+    cbase: process.env.COACH_BASE_URL, ckey: process.env.COACH_API_KEY, cmodel: process.env.COACH_MODEL,
+  };
+  try {
+    delete process.env.COACH_BASE_URL; delete process.env.COACH_API_KEY; delete process.env.COACH_MODEL;
+    process.env.HWCLOUD_BASE_URL = 'https://hw.example/api/v1';
+    process.env.HWCLOUD_API_KEY = 'envkey';
+    process.env.HWCLOUD_MODEL = 'HW-model';
+    const def = resolveCoachProvider({});
+    assert.equal(def.baseUrl, 'https://hw.example/api/v1');
+    assert.equal(def.apiKey, 'envkey');
+    assert.equal(def.model, 'HW-model');
+
+    // Blank overrides keep server defaults (API key not exposed to browser).
+    const blank = resolveCoachProvider({ baseUrl: '  ', apiKey: '', model: '' });
+    assert.equal(blank.baseUrl, 'https://hw.example/api/v1');
+    assert.equal(blank.apiKey, 'envkey');
+
+    const over = resolveCoachProvider({ baseUrl: 'http://192.168.150.51:3000/v1/', apiKey: 'k', model: 'qwen' });
+    assert.equal(over.baseUrl, 'http://192.168.150.51:3000/v1');
+    assert.equal(over.apiKey, 'k');
+    assert.equal(over.model, 'qwen');
+
+    assert.throws(() => resolveCoachProvider({ baseUrl: 'ftp://bad' }));
+    assert.throws(() => resolveCoachProvider({ baseUrl: 'not-a-url' }));
+  } finally {
+    const restore = (k: string, v: string | undefined) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+    restore('HWCLOUD_BASE_URL', saved.base); restore('HWCLOUD_API_KEY', saved.key); restore('HWCLOUD_MODEL', saved.model);
+    restore('COACH_BASE_URL', saved.cbase); restore('COACH_API_KEY', saved.ckey); restore('COACH_MODEL', saved.cmodel);
+  }
 });
 
 test('runCoachAnalysis rejects a bad token without calling the model', async () => {

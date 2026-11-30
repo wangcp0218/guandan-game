@@ -14,11 +14,31 @@ import { readAiDecisions, readGameRecords } from '../db/database';
 
 const COACH_DIR = path.join(process.cwd(), 'data', 'coach-reports');
 
-function coachProvider() {
+function envProvider() {
   const baseUrl = (process.env.COACH_BASE_URL || process.env.HWCLOUD_BASE_URL || 'https://www.fueternal.com/api/v1')
     .replace(/\/+$/, '');
   const apiKey = process.env.COACH_API_KEY || process.env.HWCLOUD_API_KEY || '';
   const model = process.env.COACH_MODEL || process.env.HWCLOUD_MODEL || HW_AI_MODEL;
+  return { baseUrl, apiKey, model };
+}
+
+/** Merge per-request overrides (URL / API key / model) over the server defaults.
+ * A blank override keeps the server default (so the page can leave the API key
+ * blank to reuse the server's HWCloud key without exposing it to the browser). */
+export function resolveCoachProvider(overrides: { baseUrl?: unknown; apiKey?: unknown; model?: unknown }) {
+  const env = envProvider();
+  let baseUrl = env.baseUrl;
+  let apiKey = env.apiKey;
+  let model = env.model;
+  if (typeof overrides.baseUrl === 'string' && overrides.baseUrl.trim()) {
+    const candidate = overrides.baseUrl.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(candidate) || candidate.length > 300) {
+      throw new Error('模型 URL 无效（需以 http/https 开头，且不超过 300 字符）');
+    }
+    baseUrl = candidate;
+  }
+  if (typeof overrides.apiKey === 'string' && overrides.apiKey.trim()) apiKey = overrides.apiKey.trim();
+  if (typeof overrides.model === 'string' && overrides.model.trim()) model = overrides.model.trim().slice(0, 120);
   return { baseUrl, apiKey, model };
 }
 
@@ -96,12 +116,18 @@ export interface CoachResult {
 
 export async function runCoachAnalysis(input: {
   token?: unknown; games?: unknown; decisions?: unknown;
+  baseUrl?: unknown; apiKey?: unknown; model?: unknown;
 }): Promise<CoachResult> {
   const check = verifyCoachToken(input.token);
   if (!check.ok) return { ok: false, error: check.error };
 
-  const cfg = coachProvider();
-  if (!cfg.apiKey) return { ok: false, error: '服务器未配置云端模型 API Key（HWCLOUD_API_KEY）' };
+  let cfg: { baseUrl: string; apiKey: string; model: string };
+  try {
+    cfg = resolveCoachProvider(input);
+  } catch (error: any) {
+    return { ok: false, error: error?.message || '模型配置无效' };
+  }
+  if (!cfg.apiKey) return { ok: false, error: '未配置云端模型 API Key（请在页面填写，或在服务器设置 HWCLOUD_API_KEY）' };
 
   const maxGamesCap = clampInt(process.env.COACH_MAX_GAMES, 1, 100, 30);
   const maxDecisionsCap = clampInt(process.env.COACH_MAX_DECISIONS, 1, 500, 120);
