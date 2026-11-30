@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=../.env src/index.ts",
     "build": "tsc",
-    "test": "npm run build && node --test dist/server/src/engine/*.test.js",
+    "test": "npm run build && OOWSP_DISABLE_PERSISTENCE=1 node --test dist/server/src/engine/*.test.js",
     "benchmark:ai": "npm run build && node dist/server/src/engine/aiBenchmark.js",
     "start": "node dist/server/src/index.js"
   },
