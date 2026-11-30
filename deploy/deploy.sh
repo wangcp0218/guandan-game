@@ -30,6 +30,11 @@ if [[ -n "$(git -C "$PROJECT_DIR" status --porcelain)" ]]; then
   exit 1
 fi
 
+echo "=== Recording build version ==="
+BUILD_VERSION="$(git -C "$PROJECT_DIR" rev-parse --short=6 HEAD)"
+printf '%s' "$BUILD_VERSION" > "$PROJECT_DIR/.build-version"
+echo "build version: $BUILD_VERSION"
+
 echo "=== Building server ==="
 npm --prefix "$PROJECT_DIR" run build -w server
 
@@ -51,7 +56,13 @@ scp "${SSH_OPTIONS[@]}" "$LOCAL_ARCHIVE" "$SERVER:$REMOTE_ARCHIVE"
 
 echo "=== Building and restarting on server ==="
 ssh "${SSH_OPTIONS[@]}" "$SERVER" \
-  "set -e; mkdir -p '$REMOTE_DIR'; cd '$REMOTE_DIR'; tar xzf '$REMOTE_ARCHIVE'; rm -f '$REMOTE_ARCHIVE'; npm install; npm run build -w server; npm run build -w client; sudo systemctl restart '$SERVICE_NAME'"
+  "set -e; mkdir -p '$REMOTE_DIR'; cd '$REMOTE_DIR'; \
+   find server/src shared client/src -type f -name '._*' -delete 2>/dev/null || true; \
+   if [ -d data ]; then tar czf /home/fes/oowsp-data-backup-\$(date +%Y%m%d-%H%M%S).tar.gz data; fi; \
+   tar xzf '$REMOTE_ARCHIVE'; rm -f '$REMOTE_ARCHIVE'; \
+   npm install; npm run build -w server; npm run build -w client; \
+   sudo systemctl restart '$SERVICE_NAME'; \
+   echo \"deployed version: \$(cat .build-version 2>/dev/null || echo unknown)\""
 
 echo "=== Verifying deployment ==="
 ssh "${SSH_OPTIONS[@]}" "$SERVER" \

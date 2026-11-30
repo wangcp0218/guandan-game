@@ -13,6 +13,7 @@ import { findSmartPlay, generateLegalPlays, orderHintPlays } from '../engine/ai'
 import type { AiDecisionContext, AiRecentAction, AiStrategyPlan, AiStrategyMemory } from '../engine/llmAi';
 import { DEFAULT_AI_SELECTION } from '../engine/llmAi';
 import { recordAiDecision } from '../engine/aiTelemetry';
+import { findUserById, saveGameRecord, updateUserLevel } from '../db/database';
 
 const MAX_PLAYERS = 4;
 const PLAYER_ACTION_TIMEOUT = 90000;
@@ -994,6 +995,42 @@ export class GameRoom {
     this.broadcastEvent('round_end', result);
     this.state.roundResult = result;
     this.broadcastState();
+    this.persistRoundOutcome(result, winnerTeam);
+  }
+
+  /**
+   * Persist the finished round and each human player's attained level. Writes
+   * are best-effort: a storage failure must never abort the game or the client
+   * state broadcast that already happened. The stored user level is treated as
+   * the highest level reached, so persistence never lowers an existing level.
+   * Unit/e2e tests set OOWSP_DISABLE_PERSISTENCE=1 to avoid touching disk.
+   */
+  private persistRoundOutcome(result: RoundResult, winnerTeam: number) {
+    if (process.env.OOWSP_DISABLE_PERSISTENCE === '1') return;
+    try {
+      if (this.players.length === MAX_PLAYERS) {
+        saveGameRecord({
+          id: uuidv4(),
+          roomId: this.id,
+          playerIds: this.players.map(player => player.id),
+          winnerTeam,
+          finalLevel: this.currentLevel,
+          rankingJson: JSON.stringify(result.rankings),
+        });
+      }
+    } catch (error) {
+      console.error('[record] failed to save game record', error);
+    }
+    this.players.forEach((player, seatIndex) => {
+      if (player.isAI || player.id.startsWith('ai_')) return;
+      try {
+        const reached = this.teamLevels[getTeam(seatIndex)];
+        const stored = findUserById(player.id)?.level;
+        updateUserLevel(player.id, typeof stored === 'number' ? Math.max(stored, reached) : reached);
+      } catch (error) {
+        console.error('[record] failed to persist player level', player.id, error);
+      }
+    });
   }
 
   startNextRound(requesterId: string): { success: boolean; error?: string } {
