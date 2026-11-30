@@ -101,6 +101,9 @@ export interface AiModelSelection {
   model: string;
 }
 
+/** Pure-local AI strength tiers (mirror of shared/types.ts). */
+export type AiDifficulty = 'low' | 'normal' | 'high';
+
 export interface RoomInfo {
   id: string;
   name: string;
@@ -115,6 +118,7 @@ export interface RoomInfo {
   aiCount: number;
   aiProvider: AiProvider;
   aiModel: string;
+  aiDifficulty: AiDifficulty;
   /** Human player ids currently seated (including temporarily offline ones). */
   playerIds: string[];
 }

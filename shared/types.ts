@@ -101,6 +101,10 @@ export interface AiModelSelection {
   model: string;
 }
 
+/** Pure-local AI strength tiers. All tiers use the local engine; they differ in
+ * search budget and aggression, never in whether an external model is called. */
+export type AiDifficulty = 'low' | 'normal' | 'high';
+
 export interface RoomInfo {
   id: string;
   name: string;
@@ -115,6 +119,7 @@ export interface RoomInfo {
   aiCount: number;
   aiProvider: AiProvider;
   aiModel: string;
+  aiDifficulty: AiDifficulty;
   /** Human player ids currently seated (including temporarily offline ones). */
   playerIds: string[];
 }

@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import {
   Card, GamePhase, GameState, PlayerInfo, CardPattern, PatternType,
-  RoundResult, Rank, Suit, ChatMessage, AiModelSelection, SpectatorInfo, SpectatorHands, TributeExchange,
+  RoundResult, Rank, Suit, ChatMessage, AiModelSelection, SpectatorInfo, SpectatorHands, TributeExchange, AiDifficulty,
 } from '../../../shared/types';
 import { createDeck, shuffleDeck, dealCards, sortCards, isJoker, effectiveRank } from '../engine/card';
 import { identifyPattern, isValidPlay, declarePatterns } from '../engine/patterns';
@@ -13,7 +13,7 @@ import { findSmartPlay, generateLegalPlays, orderHintPlays } from '../engine/ai'
 import type { AiDecisionContext, AiRecentAction, AiStrategyPlan, AiStrategyMemory } from '../engine/llmAi';
 import { DEFAULT_AI_SELECTION } from '../engine/llmAi';
 import { recordAiDecision } from '../engine/aiTelemetry';
-import { findUserById, saveGameRecord, updateUserLevel } from '../db/database';
+import { findUserById, saveGameRecord, updateUserLevel, appendAiDecisions } from '../db/database';
 
 const MAX_PLAYERS = 4;
 const PLAYER_ACTION_TIMEOUT = 90000;
@@ -52,6 +52,9 @@ export class GameRoom {
   private consecutiveDoubles: [number, number] = [0, 0];
   aiModelSelection: AiModelSelection;
   aiUseLLM: boolean;
+  difficulty: AiDifficulty = 'normal';
+  /** Compact per-decision trace for this round; flushed at endRound. */
+  private roundAiDecisions: Record<string, unknown>[] = [];
 
   constructor(
     name: string,
@@ -59,6 +62,7 @@ export class GameRoom {
     password: string = '',
     aiModelSelection: AiModelSelection = DEFAULT_AI_SELECTION,
     aiUseLLM: boolean = true,
+    difficulty: AiDifficulty = 'normal',
   ) {
     this.id = uuidv4();
     this.name = name;
@@ -66,6 +70,7 @@ export class GameRoom {
     this.aiModelSelection = aiModelSelection;
     // LLM-assisted decisions are the default; rooms may explicitly opt out.
     this.aiUseLLM = aiUseLLM;
+    this.difficulty = difficulty;
     this.ownerId = ownerId;
   }
 
@@ -227,6 +232,7 @@ export class GameRoom {
     this.recentActions = [];
     this.publicActionHistory = [];
     this.roundReplay = [];
+    this.roundAiDecisions = [];
 
     this.reportedCounts.clear();
     for (const timer of this.waitingGraceTimers.values()) clearTimeout(timer);
@@ -350,6 +356,7 @@ export class GameRoom {
     this.rankings = [];
     this.recentActions = [];
     this.publicActionHistory = [];
+    this.roundAiDecisions = [];
 
     for (let i = 0; i < MAX_PLAYERS; i++) {
       const player = this.players[i];
@@ -933,6 +940,7 @@ export class GameRoom {
           card: exchange.returnCard,
         }] : []),
       ],
+      difficulty: this.difficulty,
     };
   }
 
@@ -1006,7 +1014,10 @@ export class GameRoom {
    * Unit/e2e tests set OOWSP_DISABLE_PERSISTENCE=1 to avoid touching disk.
    */
   private persistRoundOutcome(result: RoundResult, winnerTeam: number) {
-    if (process.env.OOWSP_DISABLE_PERSISTENCE === '1') return;
+    if (process.env.OOWSP_DISABLE_PERSISTENCE === '1') { this.roundAiDecisions = []; return; }
+    const humans = this.players.filter(player => !player.isAI && !player.id.startsWith('ai_')).length;
+    const aiCount = this.players.length - humans;
+    const composition = humans === 0 ? 'ai-only' : aiCount === 0 ? 'human-human' : 'human-ai';
     try {
       if (this.players.length === MAX_PLAYERS) {
         saveGameRecord({
@@ -1016,11 +1027,31 @@ export class GameRoom {
           winnerTeam,
           finalLevel: this.currentLevel,
           rankingJson: JSON.stringify(result.rankings),
+          roundNumber: this.roundNumber,
+          aiDifficulty: this.difficulty,
+          aiProvider: this.aiModelSelection.provider,
+          aiModel: this.aiModelSelection.model,
+          composition,
+          seats: this.players.map((player, seatIndex) => ({
+            id: player.id,
+            name: player.name,
+            isAI: player.isAI || player.id.startsWith('ai_'),
+            seatIndex,
+            level: player.level,
+          })),
+          startedAt: this.matchStartedAt || undefined,
+          endedAt: Date.now(),
         });
       }
     } catch (error) {
       console.error('[record] failed to save game record', error);
     }
+    try {
+      appendAiDecisions(this.roundAiDecisions);
+    } catch (error) {
+      console.error('[record] failed to append AI decisions', error);
+    }
+    this.roundAiDecisions = [];
     this.players.forEach((player, seatIndex) => {
       if (player.isAI || player.id.startsWith('ai_')) return;
       try {
@@ -1030,6 +1061,30 @@ export class GameRoom {
       } catch (error) {
         console.error('[record] failed to persist player level', player.id, error);
       }
+    });
+  }
+
+  /** Record one compact AI decision line for offline analysis. Deliberately
+   * stores only the acting seat's own hand size and public outcome, never other
+   * players' hidden cards or the prompt. */
+  private recordAiDecisionDetail(
+    seatIndex: number, round: number, pattern: CardPattern | null,
+    trace: AiDecisionTrace | undefined, handSize: number, elapsedMs: number,
+  ) {
+    this.roundAiDecisions.push({
+      ts: Date.now(),
+      roomId: this.id,
+      round,
+      seat: seatIndex,
+      difficulty: this.difficulty,
+      source: trace?.source ?? 'local',
+      model: trace?.model ?? null,
+      action: pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS',
+      corrected: trace?.corrected ?? false,
+      corrections: trace?.corrections?.map(note => note.rule) ?? [],
+      divergence: trace?.divergence ?? null,
+      handSize,
+      elapsedMs: Math.round(elapsedMs),
     });
   }
 
@@ -1093,6 +1148,7 @@ export class GameRoom {
         ? this.playCards(player.id, pattern.cards, { type: pattern.type, rank: pattern.rank }).success
         : this.handlePass(player.id).success;
       if (!executed) throw new Error('Decision could not be applied to the current trick');
+      if (executed) this.recordAiDecisionDetail(playerIdx, expectedRound, pattern, trace, hand.length, performance.now() - decisionStarted);
       if (executed && trace) console.info('[AI decision]', JSON.stringify({
         room: this.id, round: expectedRound, seat: playerIdx, action: actionIndex + 1,
         ...trace, played: pattern ? `${pattern.type}:${pattern.rank}` : 'PASS',
@@ -1242,6 +1298,7 @@ export class GameRoom {
       aiCount: this.players.filter(p => p.isAI).length,
       aiProvider: this.aiModelSelection.provider,
       aiModel: this.aiModelSelection.model,
+      aiDifficulty: this.difficulty,
       playerIds: this.players.filter(p => !p.isAI).map(p => p.id),
     };
   }

@@ -1,5 +1,5 @@
 import { STRATEGY_GUIDE, strategyBrief } from './aiStrategy';
-import { AiModelSelection, AiProvider, Card, CardPattern, PatternType, Rank } from '../../../shared/types';
+import { AiDifficulty, AiModelSelection, AiProvider, Card, CardPattern, PatternType, Rank } from '../../../shared/types';
 import { cardDisplayName, sortCards } from './card';
 import { isBombPattern } from './compare';
 import { analysisKey, buildPublicKnowledge, buildTeamPlan, decisionTempo, passPosition, resourceCost } from './aiAnalysis';
@@ -115,6 +115,8 @@ export interface AiDecisionContext {
   actionHistory?: AiRecentAction[];
   passCount?: number;
   publicTransfers?: Array<{ fromSeat: number; toSeat: number; card: Card }>;
+  /** Pure-local strength tier; absent means 'normal'. */
+  difficulty?: AiDifficulty;
 }
 
 function trimTrailingSlash(value: string): string {

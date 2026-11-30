@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore, useGameStore } from '../stores/gameStore';
 import { getSocket } from '../hooks/useSocket';
-import { AiProvider, GamePhase, RoomInfo } from '../sharedTypes';
+import { AiDifficulty, AiProvider, GamePhase, RoomInfo } from '../sharedTypes';
 import { GIT_VERSION } from '../buildInfo';
 
 function defaultRoomName() {
@@ -14,6 +14,7 @@ function defaultRoomName() {
 const LOCAL_AI_MODEL = 'Qwen3.8-27';
 const DEFAULT_HWCLOUD_MODEL = 'HW-deepseek-v4.1-flash-1017';
 const PROVIDER_LABELS: Record<AiProvider, string> = { hwcloud: 'HWCloud', local: 'Local' };
+const DIFFICULTY_LABELS: Record<AiDifficulty, string> = { low: '低', normal: '中', high: '高' };
 
 function filterSelectableModels(provider: AiProvider, models: string[]) {
   return Array.from(new Set(models.filter(model => provider === 'hwcloud'
@@ -134,15 +135,11 @@ export default function Lobby() {
   const [maxRounds, setMaxRounds] = useState(0);
   const [maxMinutes, setMaxMinutes] = useState(0);
   const [tripleDoublePenalty, setTripleDoublePenalty] = useState(false);
-  const [aiUseLLM, setAiUseLLM] = useState(true);
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('normal');
 
   const createRoom = () => {
     if (!roomName.trim()) {
       setInfo('请输入房间名称');
-      return;
-    }
-    if (aiUseLLM && !aiModel) {
-      setInfo('请先选择 AI 模型');
       return;
     }
     const socket = getSocket();
@@ -152,7 +149,8 @@ export default function Lobby() {
       aiProvider,
       aiModel,
       maxRounds, maxMinutes, tripleDoublePenalty,
-      aiUseLLM,
+      aiUseLLM: false,
+      difficulty: aiDifficulty,
     });
   };
 
@@ -261,13 +259,23 @@ export default function Lobby() {
                     <button type="button" className="btn-secondary" onClick={() => loadAiModels(aiProvider)}>重试</button>
                   </div>
                 )}
-                <label style={styles.fieldLabel}><span><input type="checkbox" checked={aiUseLLM} onChange={e => setAiUseLLM(e.target.checked)} />智能 AI（调用大模型辅助决策，默认开启；关闭后使用本地规则 AI）</span></label>
+                <label style={styles.fieldLabel}>
+                  <span>AI 难度（纯本地引擎）</span>
+                  <select
+                    value={aiDifficulty}
+                    onChange={(e) => setAiDifficulty(e.target.value as AiDifficulty)}
+                    style={styles.select}
+                  >
+                    <option value="low">低 · 快 / 较弱</option>
+                    <option value="normal">中 · 默认</option>
+                    <option value="high">高 · 慢 / 更强</option>
+                  </select>
+                </label>
                 {info && <p style={styles.error}>{info}</p>}
                 <div style={styles.modalBtns}>
                   <button
                     className="btn-primary"
                     onClick={createRoom}
-                    disabled={aiUseLLM && (modelsLoading || !aiModel)}
                   >创建</button>
                   <button className="btn-secondary" onClick={() => { setShowCreate(false); setInfo(''); }}>取消</button>
                 </div>
@@ -306,7 +314,7 @@ export default function Lobby() {
                 <div style={styles.roomInfo}>
                   <span style={styles.roomName}>{room.name}</span>
                   <span style={styles.roomMeta}>
-                    {room.hasPassword ? '🔒 ' : ''}等级{room.level} | {room.playerCount}人/{room.maxPlayers}人 | {room.phase === GamePhase.Waiting ? '开局自动补 AI' : room.aiCount > 0 ? `AIx${room.aiCount}` : '全真人'} | {PROVIDER_LABELS[room.aiProvider]}/{room.aiModel}
+                    {room.hasPassword ? '🔒 ' : ''}等级{room.level} | {room.playerCount}人/{room.maxPlayers}人 | {room.phase === GamePhase.Waiting ? '开局自动补 AI' : room.aiCount > 0 ? `AIx${room.aiCount}` : '全真人'} | 难度{DIFFICULTY_LABELS[room.aiDifficulty] ?? '中'}
                   </span>
                   {room.phase !== GamePhase.Waiting && !(userId && room.playerIds?.includes(userId)) && (
                     <button
