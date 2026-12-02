@@ -45,6 +45,30 @@ test('buildCoachPrompt embeds counts and the required JSON schema', () => {
   assert.match(system, /summary/);
   assert.match(user, /1条/);
   assert.match(user, /human-ai/);
+  // The legend must explain the public-context fields and contest labels so
+  // the model can judge whether plays matched the situation.
+  assert.match(system, /oppMin/);
+  assert.match(system, /lastPattern/);
+  assert.match(system, /ordinary_contest/);
+  assert.match(user, /难度分布/);
+});
+
+test('summarizeDecision passes the public context fields into the prompt payload', () => {
+  const { user } = buildCoachPrompt([], [{
+    seat: 2, difficulty: 'normal', decisionPath: 'analysis', action: 'single:12:1',
+    free: false, lastPattern: 'single:10:1', oppMin: 3, partnerCount: 9, nextCount: 3,
+    initialPick: 'single:11:1', afterGuards: 'single:12:1', finalPick: 'single:12:1',
+    adjustedFromInitial: true, appliedRules: ['ordinary_contest'], handSize: 5, elapsedMs: 120,
+  }]);
+  assert.match(user, /"free":false/);
+  assert.match(user, /"lastPattern":"single:10:1"/);
+  assert.match(user, /"oppMin":3/);
+  assert.match(user, /"partnerCount":9/);
+  assert.match(user, /"nextCount":3/);
+  // Old records without the fields degrade to null instead of vanishing keys.
+  const legacy = buildCoachPrompt([], [{ seat: 0, action: 'pair:7:2', difficulty: 'normal' }]);
+  assert.match(legacy.user, /"free":null/);
+  assert.match(legacy.user, /"oppMin":null/);
 });
 
 test('resolveCoachProvider applies overrides and validates the URL', () => {

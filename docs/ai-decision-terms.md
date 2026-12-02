@@ -10,7 +10,7 @@
 | 纯规则首选 | （内部 `ruleResult`） | `findBestPlay` 单遍启发式的首选，未经深度分析 |
 | **初始本地选择** | `initialPick` | 用本地分析把候选**重排后**的最高分手；**尚未经过策略校验/两墩精修** |
 | **策略校验后** | `afterGuards` | 经策略护栏（`finalizeAiDecision`）校验后的选择，可能被改 |
-| **两墩精修后** | `afterTwoTricks` | 两墩预测发现更优时再调整 |
+| **两墩精修后** | `afterTwoTricks` | 两墩预测发现更优时再调整（**仅 high 难度启用**） |
 | **最终出牌** | `finalPick` | 实际执行的牌 |
 
 ## 关键字段
@@ -19,11 +19,35 @@
 |---|---|
 | `decisionPath` | 决策路径：`forced`（仅一种合法出法）/`heuristic`（轻量快选，如低难度的快速启发式）/`analysis`（完整本地分析）/`model`（仅 LLM 模式） |
 | `adjustedFromInitial` | 最终是否不同于**初始本地选择**（即策略校验/两墩精修是否改动了初选） |
-| `appliedRules` | 触发的策略校验规则列表（如 `urgent_interception`、`control_spend`、`partner_cooperation`、`team_trick`、`deny_double_win`、`two_tricks`、`last_defender`、`economy` 等） |
+| `appliedRules` | 触发的策略校验规则列表（见下） |
 | `action` | 最终执行：`牌型:声明点数:张数`，或 `PASS` |
 | `difficulty` | AI 难度：`low`/`normal`/`high` |
-| `handSize` | 决策时自己剩余手牌数 |
+| `handSize` | **决策时**自己手牌张数（2026-12-02 修复：此前记录的是出牌后剩余数，且 PASS 行与出牌行含义不一致；旧数据按此口径解释） |
+| `free` | `true`=主动领出（自由出牌），`false`=跟牌/应对上一手 |
+| `lastPattern` | 跟牌时所应对的上一手牌（`type:rank:count`），主动领出时为 `null` |
+| `oppMin` | 未出完的**对手**中最少剩牌数（全部出完为 `null`）——判断局面紧迫程度 |
+| `partnerCount` | 队友剩牌数（已出完为 `null`）——判断是否该喂牌/配合 |
+| `nextCount` | 下家剩牌数（已出完为 0）——报牌防守（`reported_defence`）针对的就是这个位置 |
 | `elapsedMs` | 该手决策耗时（ms） |
+
+> 以上上下文字段均为公开信息（牌数可从出牌历史推得），不含任何隐藏手牌。
+
+## appliedRules 常见规则
+
+| 规则 | 含义 |
+|---|---|
+| `urgent_interception` | 对手剩牌 ≤2（报牌）时的紧急拦截跟牌 |
+| `ordinary_contest` | 对手领出者剩牌 ≤12 时的普通竞争跟牌（非紧急） |
+| `tempo_contest` | 对手连续控墩后的反制 |
+| `partner_head` | 队友头游后、对手将二游时的防守 |
+| `deny_double_win` | 阻止对手双下的必堵拦截 |
+| `control_spend` / `economy` | 节省控制资源/牌力 |
+| `opening_resource` | 开局不用王/炸弹等控制资源 |
+| `bomb_structure` | 避免拆散自然炸弹 |
+| `reported_defence` | 针对下家报牌（剩 1-2 张）的防守升级 |
+| `team_trick` / `team_lead` / `partner_cooperation` | 配合队友的调整 |
+| `paired_outcome` | 配对推演证据显示另一行动更优 |
+| `two_tricks` / `two_trick_position` | 两墩精修调整（**仅 high 难度启用**；normal/low 下 `afterTwoTricks` 恒等于 `afterGuards`，属设计而非故障） |
 
 ## 「策略校验」规则（护栏）与「初始本地选择」的旧称对照
 

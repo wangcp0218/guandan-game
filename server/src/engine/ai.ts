@@ -968,6 +968,10 @@ export const AI_POLICY_PRIORITY = {
   finish: 1000, opening_resource: 900, ready_exit: 800, bomb_structure: 790,
   reported_defence: 780, partner_cooperation: 770, proven_control: 760,
   economy: 100, control_spend: 100, continuation: 90, urgent_interception: 780, deny_double_win: 780, paired_outcome: 50, team_trick: 45, team_lead: 60, two_tricks: 45, two_trick_position: 45, team_baseline: 45, last_defender: 780,
+  // Contest-class substitutions in finalizeAiDecision. Distinct labels keep the
+  // decision log honest about WHY a response was substituted: true report
+  // urgency, opponent tempo, partner-head defence or an ordinary contest.
+  tempo_contest: 740, partner_head: 740, ordinary_contest: 700,
 } as const;
 export interface AiPolicyCorrection {
   rule: keyof typeof AI_POLICY_PRIORITY;
@@ -1352,7 +1356,13 @@ export function finalizeAiDecision(
         const result = guard(response);
         if (result && (response !== secureBlock || result.cards.length === hand.length
           || secureBlocks.some(play => analysisKey(play) === analysisKey(result)))) {
-          const rule = secureBlock === response ? 'deny_double_win' : 'urgent_interception';
+          // Label the substitution by its actual motivation so the decision log
+          // does not read every contest as a "urgent" interception.
+          const rule = secureBlock === response ? 'deny_double_win'
+            : urgent ? 'urgent_interception'
+            : repeated ? 'tempo_contest'
+            : partnerHead ? 'partner_head'
+            : 'ordinary_contest';
           accepted = [...accepted, { rule, priority: AI_POLICY_PRIORITY[rule],
             from: policyAction(selected), to: policyAction(response) }, ...recent];
           selected = result;

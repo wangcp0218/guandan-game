@@ -1064,12 +1064,15 @@ export class GameRoom {
     });
   }
 
-  /** Record one compact AI decision line for offline analysis. Deliberately
-   * stores only the acting seat's own hand size and public outcome, never other
-   * players' hidden cards or the prompt. */
+  /** Record one compact AI decision line for offline analysis. Stores the
+   * acting seat's decision-time hand size, the executed action and a compact
+   * public context (lead vs response, the trick being answered, live public
+   * card counts) — never hidden cards or the prompt. */
   private recordAiDecisionDetail(
     seatIndex: number, round: number, pattern: CardPattern | null,
     trace: AiDecisionTrace | undefined, handSize: number, elapsedMs: number,
+    decisionContext?: { free: boolean; lastPattern: string | null; oppMin: number | null;
+      partnerCount: number | null; nextCount: number | null },
   ) {
     const action = pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS';
     const adj = trace?.adjustmentTrace;
@@ -1091,7 +1094,16 @@ export class GameRoom {
       finalPick: adj?.final ?? action,
       adjustedFromInitial: trace?.adjustedFromInitial ?? false,
       appliedRules: trace?.appliedRules?.map(note => note.rule) ?? [],
+      // handSize is the decision-time count (snapshot taken before the play
+      // mutates the hand). Public context: free = led the trick vs answering;
+      // lastPattern = the trick being answered; oppMin / partnerCount /
+      // nextCount = live public card counts for threat and cooperation reads.
       handSize,
+      free: decisionContext?.free ?? null,
+      lastPattern: decisionContext?.lastPattern ?? null,
+      oppMin: decisionContext?.oppMin ?? null,
+      partnerCount: decisionContext?.partnerCount ?? null,
+      nextCount: decisionContext?.nextCount ?? null,
       elapsedMs: Math.round(elapsedMs),
     });
   }
@@ -1152,11 +1164,32 @@ export class GameRoom {
         return;
       }
 
+      // Snapshot the hand size before playCards/handlePass mutate the live
+      // hand reference: the log must carry the decision-time count, not the
+      // post-play remainder.
+      const handSizeAtDecision = hand.length;
+      // Compact public context for the decision log: lead vs response, the
+      // trick being answered, and the live public counts of the smallest
+      // opponent threat, the partner and the next seat. Public info only.
+      const liveOpponents = context.players.filter(p => p.relation === 'opponent' && p.finishRank === null);
+      const partnerState = context.players.find(p => p.relation === 'partner');
+      const nextState = context.players.find(p => p.seatIndex === (playerIdx + 1) % MAX_PLAYERS);
+      const decisionContext = {
+        free: isFreePlay,
+        lastPattern: this.state.lastPlay
+          ? `${this.state.lastPlay.type}:${this.state.lastPlay.rank}:${this.state.lastPlay.cards.length}`
+          : null,
+        oppMin: liveOpponents.length ? Math.min(...liveOpponents.map(p => p.cardCount)) : null,
+        partnerCount: partnerState && partnerState.finishRank === null ? partnerState.cardCount : null,
+        nextCount: nextState ? nextState.cardCount : null,
+      };
+
       executed = pattern
         ? this.playCards(player.id, pattern.cards, { type: pattern.type, rank: pattern.rank }).success
         : this.handlePass(player.id).success;
       if (!executed) throw new Error('Decision could not be applied to the current trick');
-      if (executed) this.recordAiDecisionDetail(playerIdx, expectedRound, pattern, trace, hand.length, performance.now() - decisionStarted);
+      if (executed) this.recordAiDecisionDetail(playerIdx, expectedRound, pattern, trace,
+        handSizeAtDecision, performance.now() - decisionStarted, decisionContext);
       if (executed && trace) console.info('[AI decision]', JSON.stringify({
         room: this.id, round: expectedRound, seat: playerIdx, action: actionIndex + 1,
         ...trace, played: pattern ? `${pattern.type}:${pattern.rank}` : 'PASS',
