@@ -63,10 +63,11 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 /** Prefer decisions where the model was corrected or diverged from local, then
  * non-forced decisions; keep up to `limit`, preferring the most recent. */
 export function selectKeyDecisions(decisions: any[], limit: number): any[] {
-  const isKey = (d: any) => d && (d.corrected === true
-    || d.divergence != null || (Array.isArray(d.corrections) && d.corrections.length > 0));
+  const isKey = (d: any) => d && (d.adjustedFromInitial === true
+    || (Array.isArray(d.appliedRules) && d.appliedRules.length > 0)
+    || (d.initialPick && d.finalPick && d.initialPick !== d.finalPick));
   const key = decisions.filter(isKey);
-  const rest = decisions.filter(d => !isKey(d) && d && d.source !== 'forced');
+  const rest = decisions.filter(d => !isKey(d) && d && d.decisionPath !== 'forced');
   const keepKey = key.slice(-limit);
   const need = limit - keepKey.length;
   const keepRest = need > 0 ? rest.slice(-need) : [];
@@ -90,18 +91,21 @@ function summarizeDecision(d: any) {
   return {
     seat: d.seat ?? null,
     difficulty: d.difficulty ?? null,
-    source: d.source ?? null,
+    decisionPath: d.decisionPath ?? null,
     action: d.action ?? null,
-    corrected: Boolean(d.corrected),
-    corrections: d.corrections ?? [],
-    divergence: d.divergence ?? null,
+    initialPick: d.initialPick ?? null,
+    afterGuards: d.afterGuards ?? null,
+    afterTwoTricks: d.afterTwoTricks ?? null,
+    finalPick: d.finalPick ?? null,
+    adjustedFromInitial: Boolean(d.adjustedFromInitial),
+    appliedRules: d.appliedRules ?? [],
     handSize: d.handSize ?? null,
     elapsedMs: d.elapsedMs ?? null,
   };
 }
 
 export function buildCoachPrompt(records: any[], decisions: any[]): { system: string; user: string } {
-  const system = `你是四人两队掼蛋的 AI 策略分析教练。基于给出的"近期对局汇总"和"AI 决策明细"（均为本地规则 AI 的公开决策，可能是人机或人对局），分析本地 AI 决策逻辑可优化之处。要求：①只依据给定数据，不臆造牌局与手牌；②按优先级列出问题，每条给出 problem（问题）、evidence（数据证据）、suggestion（可落地的规则化建议）、expected_gain（预期收益）、confidence（高/中/低）；③指出可能过拟合或证据不足的地方。只输出 JSON，格式：{"summary":string,"issues":[{"problem":string,"evidence":string,"suggestion":string,"expected_gain":string,"confidence":string}],"risks":string[]}。`;
+  const system = `你是四人两队掼蛋的 AI 策略分析教练。基于给出的"近期对局汇总"和"AI 决策明细"（均为本地规则 AI 的公开决策，可能是人机或人对局；字段：decisionPath=forced/heuristic/analysis，initialPick=初始本地选择，afterGuards=策略校验后，afterTwoTricks=两墩精修后，finalPick=最终出牌，adjustedFromInitial=是否被改动，appliedRules=触发的策略规则），分析本地 AI 决策逻辑可优化之处。要求：①只依据给定数据，不臆造牌局与手牌；②按优先级列出问题，每条给出 problem（问题）、evidence（数据证据）、suggestion（可落地的规则化建议）、expected_gain（预期收益）、confidence（高/中/低）；③指出可能过拟合或证据不足的地方。只输出 JSON，格式：{"summary":string,"issues":[{"problem":string,"evidence":string,"suggestion":string,"expected_gain":string,"confidence":string}],"risks":string[]}。`;
   const user = `近期对局汇总(${records.length}条)：\n${JSON.stringify(records.map(summarizeRecord))}\n\nAI 决策明细(${decisions.length}条)：\n${JSON.stringify(decisions.map(summarizeDecision))}\n\n请输出上述 JSON。`;
   return { system, user };
 }

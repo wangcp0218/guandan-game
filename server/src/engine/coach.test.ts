@@ -22,24 +22,24 @@ test('verifyCoachToken enforces COACH_TOKEN', () => {
   }
 });
 
-test('selectKeyDecisions prioritizes corrected/divergence decisions', () => {
+test('selectKeyDecisions prioritizes adjusted decisions', () => {
   const decisions = [
-    { seat: 0, source: 'forced' },
-    { seat: 1, corrected: true },
-    { seat: 2, source: 'local' },
-    { seat: 3, divergence: { baseline: 'PASS', final: 'single:5:1' } },
+    { seat: 0, decisionPath: 'forced' },
+    { seat: 1, adjustedFromInitial: true },
+    { seat: 2, decisionPath: 'analysis' },
+    { seat: 3, initialPick: 'PASS', finalPick: 'single:5:1' },
   ];
   const picked = selectKeyDecisions(decisions, 2);
-  // Two "key" decisions (corrected + divergence) should win the 2 slots.
+  // Two "key" decisions (adjusted / initial!=final) should win the 2 slots.
   assert.equal(picked.length, 2);
-  assert.ok(picked.some((d: any) => d.corrected === true));
-  assert.ok(picked.some((d: any) => d.divergence != null));
+  assert.ok(picked.some((d: any) => d.adjustedFromInitial === true));
+  assert.ok(picked.some((d: any) => d.initialPick && d.finalPick && d.initialPick !== d.finalPick));
 });
 
 test('buildCoachPrompt embeds counts and the required JSON schema', () => {
   const { system, user } = buildCoachPrompt(
     [{ round_number: 1, ai_difficulty: 'high', composition: 'human-ai', winner_team: 0, final_level: 5 }],
-    [{ seat: 0, action: 'single:5:1', difficulty: 'high', corrected: false }],
+    [{ seat: 0, action: 'single:5:1', difficulty: 'high', adjustedFromInitial: false }],
   );
   assert.match(system, /issues/);
   assert.match(system, /summary/);

@@ -1071,18 +1071,26 @@ export class GameRoom {
     seatIndex: number, round: number, pattern: CardPattern | null,
     trace: AiDecisionTrace | undefined, handSize: number, elapsedMs: number,
   ) {
+    const action = pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS';
+    const adj = trace?.adjustmentTrace;
     this.roundAiDecisions.push({
       ts: Date.now(),
       roomId: this.id,
       round,
       seat: seatIndex,
       difficulty: this.difficulty,
-      source: trace?.source ?? 'local',
+      decisionPath: trace?.decisionPath ?? 'analysis',
       model: trace?.model ?? null,
-      action: pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS',
-      corrected: trace?.corrected ?? false,
-      corrections: trace?.corrections?.map(note => note.rule) ?? [],
-      divergence: trace?.divergence ?? null,
+      action,
+      // initialPick: after local analysis ranking, before strategy guards.
+      // finalPick: what was actually played. afterGuards/afterTwoTricks show the
+      // intermediate adjustments; appliedRules lists the guard rules that fired.
+      initialPick: adj?.initial ?? adj?.afterGuards ?? action,
+      afterGuards: adj?.afterGuards ?? action,
+      afterTwoTricks: adj?.afterTwoTricks ?? adj?.afterGuards ?? action,
+      finalPick: adj?.final ?? action,
+      adjustedFromInitial: trace?.adjustedFromInitial ?? false,
+      appliedRules: trace?.appliedRules?.map(note => note.rule) ?? [],
       handSize,
       elapsedMs: Math.round(elapsedMs),
     });

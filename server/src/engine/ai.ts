@@ -1476,12 +1476,24 @@ export function groundStrategyPlan(
 }
 
 export interface AiDecisionTrace {
-  source: 'primary' | 'backup' | 'local' | 'forced';
-  divergence?: { initialLocal?: string; baseline: string; prepared?: string; proposal?: string; final: string };
+  /** How the move was decided. */
+  decisionPath: 'forced' | 'heuristic' | 'analysis' | 'model';
+  /** Final differs from the initial local pick (after local analysis ranking,
+   *  before strategy guards / two-trick refinement). */
+  adjustedFromInitial: boolean;
+  /** Adjustment trace: initial local pick -> after guards -> after two-trick -> final. */
+  adjustmentTrace?: {
+    initial?: string;
+    afterGuards: string;
+    afterTwoTricks?: string;
+    final: string;
+    modelProposal?: string;
+  };
+  /** Strategy rules that changed the decision (guard-rule corrections). */
+  appliedRules?: AiPolicyCorrection[];
   routes?: string[];
   model?: string;
-  corrected: boolean;
-  corrections?: AiPolicyCorrection[];
+  modelRole?: 'primary' | 'backup';
   trickSamples?: number;
   twoTrickSamples?: number;
   rankBombChanges?: ReturnType<typeof rankBombChanges>;
@@ -1517,7 +1529,7 @@ export async function findSmartPlay(
   // high spend progressively more search budget (see DifficultyProfile).
   const profile = resolveDifficultyProfile(context?.difficulty);
   if (profile.lightweight) {
-    onDecision?.({ source: 'local', corrected: false });
+    onDecision?.({ decisionPath: 'heuristic', adjustedFromInitial: false });
     return enforceTeamStrategy(
       ruleResult, legalPlays, hand, lastPattern, isFreePlay, currentLevel, context,
     );
@@ -1525,7 +1537,7 @@ export async function findSmartPlay(
   // Skip strategic analysis only when there is genuinely no choice. During a
   // follow, PASS is also legal and even one playable bomb is a real decision.
   if (isForcedAiDecision(legalPlays.length, isFreePlay)) {
-    onDecision?.({ source: 'forced', corrected: false });
+    onDecision?.({ decisionPath: 'forced', adjustedFromInitial: false });
     return enforceTeamStrategy(
       ruleResult, legalPlays, hand, lastPattern, isFreePlay, currentLevel, context,
     );
@@ -1717,12 +1729,12 @@ export async function findSmartPlay(
   };
   const local = baseline;
   const prepared = compareTwoTricks(local);
-  const divergence = (final: CardPattern | null, proposal?: CardPattern | null): AiDecisionTrace['divergence'] => {
+  const adjustmentTraceOf = (final: CardPattern | null, proposal?: CardPattern | null): AiDecisionTrace['adjustmentTrace'] => {
     const original = key(baseline), ready = key(prepared), played = key(final);
     const suggested = proposal === undefined ? undefined : key(proposal);
     const initial = key(fallbackResult);
     if (initial === original && original === ready && ready === played && (suggested === undefined || suggested === played)) return;
-    return { initialLocal: initial === original ? undefined : initial, baseline: original, prepared: ready === original ? undefined : ready, proposal: suggested, final: played };
+    return { initial: initial === original ? undefined : initial, afterGuards: original, afterTwoTricks: ready === original ? undefined : ready, final: played, modelProposal: suggested };
   };
   const localNotes = corrections;
   options.onLocalReady?.(prepared);
@@ -1803,9 +1815,9 @@ export async function findSmartPlay(
         // model omitted a plan. Model prose is never evidence of retained cards.
         const grounded = groundStrategyPlan(hand, allPlays, final, analysis);
         if (grounded) onPlan?.(grounded);
-        onDecision?.({ ...executedEvidence(final), divergence: divergence(final, llmResult), source: model === primary ? 'primary' : 'backup', model: model.model, routes: routeGoals(final), corrections,
+        onDecision?.({ ...executedEvidence(final), adjustmentTrace: adjustmentTraceOf(final, llmResult), decisionPath: 'model', modelRole: model === primary ? 'primary' : 'backup', model: model.model, routes: routeGoals(final), appliedRules: corrections,
           trickSamples: analysis.trickForecast?.[key(final)]?.samples,
-          corrected: (final ? analysisKey(final) : 'PASS') !== (llmResult ? analysisKey(llmResult) : 'PASS') });
+          adjustedFromInitial: (final ? analysisKey(final) : 'PASS') !== (fallbackResult ? analysisKey(fallbackResult) : 'PASS') });
         return final;
       }
     } catch {}
@@ -1815,8 +1827,8 @@ export async function findSmartPlay(
   corrections = localNotes;
   const grounded = groundStrategyPlan(hand, allPlays, final, analysis);
   if (grounded) onPlan?.(grounded);
-  onDecision?.({ ...executedEvidence(final), divergence: divergence(final), source: 'local', routes: routeGoals(final), corrections,
-    trickSamples: analysis.trickForecast?.[key(final)]?.samples, corrected:
+  onDecision?.({ ...executedEvidence(final), adjustmentTrace: adjustmentTraceOf(final), decisionPath: 'analysis', routes: routeGoals(final), appliedRules: corrections,
+    trickSamples: analysis.trickForecast?.[key(final)]?.samples, adjustedFromInitial:
     (final ? analysisKey(final) : 'PASS') !== (fallbackResult ? analysisKey(fallbackResult) : 'PASS') });
   return final;
 }
