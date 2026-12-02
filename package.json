@@ -4,6 +4,7 @@
   "private": true,
   "workspaces": ["client", "server", "shared"],
   "scripts": {
-    "benchmark:tournament": "npm run build -w server && node scripts/ai-tournament.cjs"
+    "benchmark:tournament": "npm run build -w server && node scripts/ai-tournament.cjs",
+    "benchmark:arrange": "npm run build -w server && node scripts/arrange-eval.cjs"
   }
 }

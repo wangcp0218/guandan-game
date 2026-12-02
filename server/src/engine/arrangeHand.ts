@@ -1,11 +1,29 @@
-import { Card, CardPattern, PatternType } from '../../../shared/types';
+import { Card, CardPattern, PatternType, Rank, Suit } from '../../../shared/types';
 import { generateLegalPlays } from './ai';
 
-function groupCost(pattern: CardPattern): number {
+/** Extra cost of leaving a card as an isolated single, ON TOP of the base group
+ * cost. Control singles (jokers, level, wildcard level-heart, Ace) add little;
+ * dead singles (3-10) add a lot, the lower the rank the worse. */
+function singlePenalty(card: Card, level: number): number {
+  const rank = card.rank;
+  const isWildcardLevel = rank === level && card.suit === Suit.Heart;
+  const isControl = rank >= Rank.SmallJoker || rank === level || rank === Rank.Ace || isWildcardLevel;
+  if (isControl) return 15;
+  if (rank >= Rank.Jack) return 70;
+  return 90 + (Rank.Ten - rank) * 8;
+}
+
+const BASE_GROUP_COST = 100;
+
+/** Per-group cost. Every group carries the base cost so minimising the sum
+ * keeps the number of groups (手数) primary; singles add a penalty (dead ones a
+ * lot), bombs/flush get a bonus so strong controls are preserved/formed. */
+function groupCost(pattern: CardPattern, level: number): number {
   if (pattern.type === PatternType.KingBomb) return -220;
-  if (pattern.type === PatternType.FlushStraight) return -200;
-  if (pattern.type.startsWith('bomb')) return 25;
-  return pattern.type === PatternType.Single ? 125 : 100;
+  if (pattern.type === PatternType.FlushStraight) return -320;
+  if (pattern.type.startsWith('bomb')) return 20;
+  if (pattern.type === PatternType.Single) return BASE_GROUP_COST + singlePenalty(pattern.cards[0], level);
+  return BASE_GROUP_COST;
 }
 
 /** Bounded exact-cover search over legal physical groups, with a complete
@@ -22,8 +40,8 @@ export function arrangeHand(hand: Card[], level: number): CardPattern[] {
   for (const pattern of generateLegalPlays(hand, level)) {
     const mask = pattern.cards.reduce((bits, card) => bits | (1 << positions.get(card.id)!), 0);
     const splitPenalty = naturalBombs.reduce((total, bomb) =>
-      total + ((mask & bomb) !== 0 && (mask & bomb) !== bomb ? 120 : 0), 0);
-    const cost = groupCost(pattern) + splitPenalty;
+      total + ((mask & bomb) !== 0 && (mask & bomb) !== bomb ? 180 : 0), 0);
+    const cost = groupCost(pattern, level) + splitPenalty;
     const previous = unique.get(mask);
     if (!previous || cost < previous.cost) unique.set(mask, { mask, pattern, cost });
   }
