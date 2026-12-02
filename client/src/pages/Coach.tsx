@@ -15,7 +15,7 @@ export default function Coach() {
   const [token, setToken] = useState('');
   const [games, setGames] = useState(10);
   const [decisions, setDecisions] = useState(60);
-  const [baseUrl, setBaseUrl] = useState('https://www.fueternal.com/api/v1');
+  const [baseUrl, setBaseUrl] = useState('http://192.168.150.51:3000/v1');
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState('HW-glm-5.3');
   const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
@@ -82,7 +82,7 @@ export default function Coach() {
           <button className="btn-secondary" onClick={() => navigate('/lobby')}>返回大厅</button>
         </div>
         <p style={styles.hint}>
-          服务器会把最近的对局汇总与 AI 决策明细发给云端模型（HWCloud）分析，结果在此显示并可下载。
+          服务器会把最近的对局汇总与 AI 决策明细发给模型网关（默认内网 NewAPI，可改）分析，结果在此显示并可下载。
         </p>
 
         <div style={styles.form}>
@@ -101,10 +101,10 @@ export default function Coach() {
             </label>
           </div>
           <div style={styles.modelBox}>
-            <div style={styles.modelTitle}>分析用模型（默认 HWCloud；API Key 留空则用服务器默认）</div>
+            <div style={styles.modelTitle}>分析用模型（默认内网 NewAPI + HW-glm-5.3；API Key 留空则用服务器默认）</div>
             <label style={styles.label}>
               <span>模型 URL</span>
-              <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} style={styles.input} placeholder="https://www.fueternal.com/api/v1" />
+              <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} style={styles.input} placeholder="http://192.168.150.51:3000/v1" />
             </label>
             <label style={styles.label}>
               <span>API Key（留空=服务器 HWCloud Key）</span>
