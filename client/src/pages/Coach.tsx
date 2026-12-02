@@ -17,7 +17,7 @@ export default function Coach() {
   const [decisions, setDecisions] = useState(60);
   const [baseUrl, setBaseUrl] = useState('https://www.fueternal.com/api/v1');
   const [apiKey, setApiKey] = useState('');
-  const [model, setModel] = useState('HW-deepseek-v4.1-flash-1017');
+  const [model, setModel] = useState('HW-glm-5.3');
   const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [report, setReport] = useState<CoachReport | null>(null);
@@ -112,7 +112,7 @@ export default function Coach() {
             </label>
             <label style={styles.label}>
               <span>模型名</span>
-              <input value={model} onChange={e => setModel(e.target.value)} style={styles.input} placeholder="HW-deepseek-v4.1-flash-1017" />
+              <input value={model} onChange={e => setModel(e.target.value)} style={styles.input} placeholder="HW-glm-5.3" />
             </label>
           </div>
           <div style={styles.actions}>
