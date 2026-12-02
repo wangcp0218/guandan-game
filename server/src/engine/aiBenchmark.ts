@@ -26,18 +26,18 @@ function policy(engine: typeof current, modeSpec: string, calls: Record<string, 
     const saved = credentials.map(name => process.env[name]);
     // Frozen revisions may predate useModel. Force their real offline fallback.
     if (mode === 'local' && engine !== current) for (const name of credentials) delete process.env[name];
-    let disagreement: current.AiDecisionTrace['divergence'];
+    let disagreement: current.AiDecisionTrace['adjustmentTrace'];
     let action: Awaited<ReturnType<typeof current.findSmartPlay>>;
     try {
       action = await engine.findSmartPlay(hand, trick, free, level, ctx, undefined,
         p => { plan = p; }, trace => {
-          disagreement = trace.divergence;
+          disagreement = trace.adjustmentTrace;
           for (const rule of ['two_tricks', 'two_trick_position', 'team_lead'] as const) {
-            if (trace.corrections?.some(note => note.rule === rule)) calls[rule] = (calls[rule] || 0) + 1;
+            if (trace.appliedRules?.some(note => note.rule === rule)) calls[rule] = (calls[rule] || 0) + 1;
           }
-          calls[trace.source] = (calls[trace.source] || 0) + 1;
-          if (trace.corrections?.some(note => note.rule === 'team_trick')) calls.teamTrick = (calls.teamTrick || 0) + 1;
-          if (trace.corrections?.some(note => note.rule === 'team_baseline')) calls.teamBaseline = (calls.teamBaseline || 0) + 1;
+          calls[trace.decisionPath] = (calls[trace.decisionPath] || 0) + 1;
+          if (trace.appliedRules?.some(note => note.rule === 'team_trick')) calls.teamTrick = (calls.teamTrick || 0) + 1;
+          if (trace.appliedRules?.some(note => note.rule === 'team_baseline')) calls.teamBaseline = (calls.teamBaseline || 0) + 1;
         }, { useModel: mode === 'model' });
     } finally {
       Math.random = original;
