@@ -10,3 +10,4 @@ dist/
 server/*.db
 data/
 server/data/
+reports/
