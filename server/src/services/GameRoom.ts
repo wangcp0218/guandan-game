@@ -1072,7 +1072,7 @@ export class GameRoom {
     seatIndex: number, round: number, pattern: CardPattern | null,
     trace: AiDecisionTrace | undefined, handSize: number, elapsedMs: number,
     decisionContext?: { free: boolean; lastPattern: string | null; oppMin: number | null;
-      partnerCount: number | null; nextCount: number | null },
+      partnerCount: number | null; nextCount: number | null; leadCount: number | null; level: number },
   ) {
     const action = pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS';
     const adj = trace?.adjustmentTrace;
@@ -1104,6 +1104,8 @@ export class GameRoom {
       oppMin: decisionContext?.oppMin ?? null,
       partnerCount: decisionContext?.partnerCount ?? null,
       nextCount: decisionContext?.nextCount ?? null,
+      leadCount: decisionContext?.leadCount ?? null,
+      level: decisionContext?.level ?? null,
       elapsedMs: Math.round(elapsedMs),
     });
   }
@@ -1182,6 +1184,14 @@ export class GameRoom {
         oppMin: liveOpponents.length ? Math.min(...liveOpponents.map(p => p.cardCount)) : null,
         partnerCount: partnerState && partnerState.finishRank === null ? partnerState.cardCount : null,
         nextCount: nextState ? nextState.cardCount : null,
+        // leadCount: the trick leader's live count (null on a free lead) —
+        // judging bomb/contest spending needs the leader's proximity, not
+        // just the smallest opponent count. level disambiguates level-card
+        // plays (e.g. pair:3 is a level pair, stronger than aces).
+        leadCount: this.state.lastPlayPlayerIndex >= 0
+          ? context.players.find(p => p.seatIndex === this.state!.lastPlayPlayerIndex)?.cardCount ?? null
+          : null,
+        level: this.state.currentLevel,
       };
 
       executed = pattern
