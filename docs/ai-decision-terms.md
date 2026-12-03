@@ -46,7 +46,7 @@
 | `control_spend` / `economy` | 节省控制资源/牌力 |
 | `opening_resource` | 开局不用王/炸弹等控制资源 |
 | `bomb_structure` | 避免拆散自然炸弹 |
-| `reported_defence` | 针对下家报牌（剩 1-2 张）的防守升级 |
+| `reported_defence` | 针对报牌的防守升级：下家报牌（剩 1-2 张）时选同牌型最强响应；**报牌对手领出时**（剩 ≤2 张）同牌型响应也升级到最大，防止其用最后一张反压出完 |
 | `team_trick` / `team_lead` / `partner_cooperation` | 配合队友的调整 |
 | `paired_outcome` | 配对推演证据显示另一行动更优 |
 | `two_tricks` / `two_trick_position` | 两墩精修调整（**仅 high 难度启用**；normal/low 下 `afterTwoTricks` 恒等于 `afterGuards`，属设计而非故障） |

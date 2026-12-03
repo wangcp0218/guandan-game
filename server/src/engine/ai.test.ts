@@ -867,3 +867,34 @@ test('bomb contest bonus tapers with the leader distance from finishing', () => 
   assert.ok(scorePlay(single, hand, Rank.Two, false, ctxFor(16))
     > scorePlay(bomb, hand, Rank.Two, false, ctxFor(16)));
 });
+
+test('a reported opponent leader locks the same-shape reply to the maximum', () => {
+  const hand = cards([
+    [Suit.Spade, Rank.Queen], [Suit.Heart, Rank.Queen],
+    [Suit.Spade, Rank.Ace],
+    [Suit.Diamond, Rank.Five], [Suit.Club, Rank.Five],
+    [Suit.Spade, Rank.Eight],
+  ]);
+  const plays = generateLegalPlays(hand, Rank.Two);
+  const last = identifyPattern(cards([[Suit.Diamond, Rank.Nine]]), Rank.Two)!;
+  const queen = plays.find(play => play.type === PatternType.Single && play.cards[0].rank === Rank.Queen)!;
+  const ctxFor = (leaderCount: number, finishRank: number | null = null) => fourPlayerContext({
+    lastPlayPlayerIndex: 1,
+    players: [
+      { seatIndex: 0, cardCount: hand.length, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: leaderCount, finishRank, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 12, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: 12, finishRank: null, relation: 'opponent' },
+    ],
+  });
+  // Reported opponent leader (<=2 cards): a mid reply can be recaptured with
+  // their last card, so the reply escalates to the maximum same-shape card.
+  const locked = enforceTeamStrategy(queen, plays, hand, last, false, Rank.Two, ctxFor(2));
+  assert.equal(locked?.rank, Rank.Ace, `expected the ace lock, got ${locked?.rank}`);
+  // A distant leader keeps the cheaper reply.
+  const distant = enforceTeamStrategy(queen, plays, hand, last, false, Rank.Two, ctxFor(9));
+  assert.equal(distant?.rank, Rank.Queen);
+  // A finished leader (catch-wind pattern) cannot recapture anything.
+  const finished = enforceTeamStrategy(queen, plays, hand, last, false, Rank.Two, ctxFor(0, 1));
+  assert.equal(finished?.rank, Rank.Queen);
+});
