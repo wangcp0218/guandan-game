@@ -17,7 +17,7 @@ export default function Coach() {
   const [decisions, setDecisions] = useState(60);
   const [baseUrl, setBaseUrl] = useState('http://192.168.150.51:3000/v1');
   const [apiKey, setApiKey] = useState('');
-  const [model, setModel] = useState('HW-glm-5.3');
+  const [model, setModel] = useState('HW-deepseek-v4.1-flash-1017');
   const [status, setStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [report, setReport] = useState<CoachReport | null>(null);
@@ -101,7 +101,7 @@ export default function Coach() {
             </label>
           </div>
           <div style={styles.modelBox}>
-            <div style={styles.modelTitle}>分析用模型（默认内网 NewAPI + HW-glm-5.3；API Key 留空则用服务器默认）</div>
+            <div style={styles.modelTitle}>分析用模型（默认内网 NewAPI + HW-deepseek-v4.1-flash-1017；API Key 留空则用服务器默认）</div>
             <label style={styles.label}>
               <span>模型 URL</span>
               <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} style={styles.input} placeholder="http://192.168.150.51:3000/v1" />
@@ -112,7 +112,7 @@ export default function Coach() {
             </label>
             <label style={styles.label}>
               <span>模型名</span>
-              <input value={model} onChange={e => setModel(e.target.value)} style={styles.input} placeholder="HW-glm-5.3" />
+              <input value={model} onChange={e => setModel(e.target.value)} style={styles.input} placeholder="HW-deepseek-v4.1-flash-1017" />
             </label>
           </div>
           <div style={styles.actions}>
