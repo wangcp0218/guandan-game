@@ -11,6 +11,9 @@ interface Props {
   /** Portrait phones group jokers, level cards, then the four suits. */
   groupBySuit?: boolean;
   arrangedGroups?: CardPattern[];
+  /** Manually pinned groups (card-id arrays, pin order). Rendered after the
+   * unpinned cards, each as a locked group on the right. */
+  pinnedGroups?: number[][];
 }
 
 function stackOffset(index: number) {
@@ -18,7 +21,7 @@ function stackOffset(index: number) {
   return `calc(${Array.from({ length: index }, () => 'var(--hand-stack-rise)').join(' + ')})`;
 }
 
-export default function HandCards({ cards, selectedIds, onToggle, onToggleStack, currentLevel, groupBySuit = false, arrangedGroups }: Props) {
+export default function HandCards({ cards, selectedIds, onToggle, onToggleStack, currentLevel, groupBySuit = false, arrangedGroups, pinnedGroups }: Props) {
   const gesture = useRef<{
     pointerId: number; x: number; y: number; select: boolean;
     selected: Set<number>; visited: Set<number>;
@@ -100,6 +103,16 @@ export default function HandCards({ cards, selectedIds, onToggle, onToggleStack,
     })
     : cards;
 
+  // Manually pinned groups: drop ids that left the hand (played/tribute) and
+  // empty groups; keep each group in the hand's own display order. The auto
+  // arrangement covers the whole hand, so the two views never mix.
+  const activePins = arrangedGroups ? [] : (pinnedGroups || [])
+    .map(ids => ids.filter(id => cards.some(card => card.id === id)))
+    .filter(ids => ids.length > 0);
+  const pinnedIdSet = new Set(activePins.flat());
+  // Filter from displayedCards (the sorted view) so suit grouping survives.
+  const unpinnedCards = pinnedIdSet.size ? displayedCards.filter(card => !pinnedIdSet.has(card.id)) : displayedCards;
+
   const groups: Card[][] = arrangedGroups ? arrangedGroups.map(pattern => {
     const rank = (card: Card) => {
       const resolved = pattern.substitutions?.find(item => item.id === card.id)?.rank ?? card.rank;
@@ -113,11 +126,16 @@ export default function HandCards({ cards, selectedIds, onToggle, onToggleStack,
       return rank(a) - rank(b) || suitOrder[b.suit] - suitOrder[a.suit] || a.id - b.id;
     });
   }) : [];
-  for (const card of arrangedGroups ? [] : displayedCards) {
+  for (const card of arrangedGroups ? [] : unpinnedCards) {
     const last = groups[groups.length - 1];
     if (!last || groupKey(last[0]) !== groupKey(card)) groups.push([card]);
     else last.push(card);
   }
+  // Pinned groups render after (to the right of) the free cards, in pin order.
+  const pinnedGrouped: Card[][] = activePins.map(ids =>
+    ids.map(id => cards.find(card => card.id === id)!).filter(Boolean));
+  const pinnedStart = groups.length;
+  groups.push(...pinnedGrouped);
 
   const maxStack = Math.max(...groups.map(group => group.length));
   // Compress only the overlap distance when one suit is unusually large, so
@@ -146,7 +164,7 @@ export default function HandCards({ cards, selectedIds, onToggle, onToggleStack,
     >
       {groups.map((group, groupIndex) => (
         <div
-          className="hand-card-group"
+          className={`hand-card-group${groupIndex >= pinnedStart && pinnedGrouped.length ? ' is-pinned' : ''}`}
           key={`${groupKey(group[0])}-${groupIndex}`}
           style={{
             zIndex: groupIndex + 1,
@@ -188,6 +206,7 @@ export default function HandCards({ cards, selectedIds, onToggle, onToggleStack,
             {({ single: '单张', pair: '对子', triple: '三张', triple_pair: '三带二', straight: '顺子', consecutive_pair: '三连对', plane: '二连三', flush_straight: '同花顺', king_bomb: '四王炸' } as Record<string, string>)[arrangedGroups[groupIndex].type]
               || `${group.length}炸`}
           </span>}
+          {groupIndex >= pinnedStart && pinnedGrouped.length > 0 && <span className="hand-group-label is-pin-label">🔒</span>}
         </div>
       ))}
     </div>

@@ -207,6 +207,9 @@ input::placeholder { color: rgba(255,255,255,0.5); }
   flex-shrink: 1;
   overflow: visible;
 }
+/* Manually pinned groups sit to the right with a visible separator. */
+.hand-card-group.is-pinned { margin-left: 16px; }
+.hand-card-group.is-pinned:first-child { margin-left: 0; }
 
 .hand-card-slot {
   position: absolute;

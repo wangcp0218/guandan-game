@@ -37,11 +37,14 @@ export default function GameRoom() {
   const [actionSecondsLeft, setActionSecondsLeft] = useState<number | null>(null);
   const [arrangeEnabled, setArrangeEnabled] = useState(false);
   const [arrangement, setArrangement] = useState<{ key: string; groups: CardPattern[] } | null>(null);
+  /** Manual pinning: groups of card ids locked to the right of the hand. */
+  const [pinnedGroups, setPinnedGroups] = useState<number[][]>([]);
   const handKey = `${roomId}:${gameState?.roundNumber}:${gameState?.currentLevel}:${myCards.map(card => card.id).sort((a, b) => a - b).join(',')}`;
 
   useEffect(() => {
     setArrangeEnabled(false);
     setArrangement(null);
+    setPinnedGroups([]);
   }, [roomId, gameState?.roundNumber]);
 
   useEffect(() => {
@@ -260,6 +263,32 @@ export default function GameRoom() {
 
     return () => clearInterval(loadInterval);
   }, [gameState?.roomId, myCards.length, spectatorMode]);
+
+  /** 手工理牌：把当前选中的牌锁定为右侧分组（可多次累积）。 */
+  const handlePinSelection = () => {
+    if (selectedCardIds.size === 0) {
+      setErrorMsg('请先选择要理的牌');
+      window.setTimeout(() => setErrorMsg(''), 1800);
+      return;
+    }
+    const pinned = new Set(pinnedGroups.flat());
+    const ids = [...selectedCardIds].filter(id => !pinned.has(id));
+    if (ids.length === 0) {
+      setErrorMsg('选中的牌已锁定');
+      window.setTimeout(() => setErrorMsg(''), 1800);
+      return;
+    }
+    // Manual pinning replaces the auto arrangement view.
+    setArrangeEnabled(false);
+    setPinnedGroups(groups => [...groups, ids]);
+    clearSelection();
+  };
+
+  /** 恢复：清空全部锁定分组与自动理牌，回到默认排序。 */
+  const handleRestoreHand = () => {
+    setPinnedGroups([]);
+    setArrangeEnabled(false);
+  };
 
   const handlePlay = () => {
     if (selectedCardIds.size === 0) {
@@ -582,11 +611,24 @@ export default function GameRoom() {
           )}
         </div>
 
-        {!isSpectator && gameState?.phase === GamePhase.Playing && myCards.length > 0 && <button
-          className="hand-arrange-toggle btn-secondary"
-          aria-pressed={arrangeEnabled}
-          onClick={() => { setArrangeEnabled(value => !value); clearSelection(); }}
-        >{arrangeEnabled ? '恢复' : '一键理牌'}</button>}
+        {!isSpectator && gameState?.phase === GamePhase.Playing && myCards.length > 0 && (
+          <div className="hand-arrange-actions">
+            <button
+              className="hand-arrange-toggle btn-secondary"
+              aria-pressed={arrangeEnabled}
+              onClick={() => { setPinnedGroups([]); setArrangeEnabled(true); clearSelection(); }}
+            >一键理牌</button>
+            <button
+              className="hand-arrange-toggle btn-secondary"
+              onClick={handlePinSelection}
+            >理牌</button>
+            <button
+              className="hand-arrange-toggle btn-secondary"
+              onClick={handleRestoreHand}
+              disabled={!pinnedGroups.length && !arrangeEnabled}
+            >恢复</button>
+          </div>
+        )}
 
         {/* Bottom - my hand cards */}
         {!isSpectator && <div className="game-bottom-area">
@@ -663,6 +705,7 @@ export default function GameRoom() {
             onToggleStack={toggleCardStackSelection}
             currentLevel={currentLevel}
             arrangedGroups={arrangeEnabled && arrangement?.key === handKey ? arrangement.groups : undefined}
+            pinnedGroups={pinnedGroups.length ? pinnedGroups : undefined}
           /></div>
         </div>}
 
