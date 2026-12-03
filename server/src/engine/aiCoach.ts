@@ -140,8 +140,10 @@ export function buildCoachRequestBody(model: string, system: string, user: strin
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    // Thinking models spend completion tokens on reasoning before the JSON.
-    max_tokens: Number(process.env.COACH_MAX_OUTPUT_TOKENS) || 8192,
+    // Thinking models spend completion tokens on reasoning before the JSON;
+    // a real coach analysis needs ~6.5K reasoning + ~2K content, so 8K caps
+    // produced empty content. Leave generous headroom (backend allows 131072).
+    max_tokens: Number(process.env.COACH_MAX_OUTPUT_TOKENS) || 32768,
   };
   if (caps.thinkingDisabled !== false) body.thinking = { type: 'disabled' };
   if (caps.jsonMode !== false) body.response_format = { type: 'json_object' };
@@ -220,8 +222,9 @@ export async function runCoachAnalysis(input: {
   const { system, user } = buildCoachPrompt(records, decisions);
   const started = performance.now();
   const controller = new AbortController();
-  // Thinking models reason before the JSON, so allow more than the old 60s.
-  const timeout = Number(process.env.COACH_TIMEOUT_MS) || 90000;
+  // Thinking models reason before the JSON at ~90 tok/s on the HW route;
+  // a real analysis takes 1.5-2 minutes, so allow up to five minutes.
+  const timeout = Number(process.env.COACH_TIMEOUT_MS) || 300000;
   const timer = setTimeout(() => controller.abort(), timeout);
 
   try {
@@ -229,7 +232,12 @@ export async function runCoachAnalysis(input: {
     if (!result.ok) return { ok: false, error: result.error };
     const data: any = result.data;
     const content = data?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) return { ok: false, error: '云端模型返回空内容' };
+    if (typeof content !== 'string' || !content.trim()) {
+      const finish = data?.choices?.[0]?.finish_reason;
+      return { ok: false, error: finish === 'length'
+        ? '模型输出被 max_tokens 截断（思考型模型的 reasoning 耗尽了预算），请调大 COACH_MAX_OUTPUT_TOKENS'
+        : '云端模型返回空内容' };
+    }
 
     let report: any;
     try { report = JSON.parse(content); } catch { report = { summary: content }; }
