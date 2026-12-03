@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore, useGameStore } from '../stores/gameStore';
 import { getSocket } from '../hooks/useSocket';
-import { AiDifficulty, GamePhase, RoomInfo } from '../sharedTypes';
+import { GamePhase, RoomInfo } from '../sharedTypes';
 import { GIT_VERSION } from '../buildInfo';
 
 function defaultRoomName() {
@@ -10,8 +10,6 @@ function defaultRoomName() {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${pad(now.getMonth() + 1)}月${pad(now.getDate())}日 ${pad(now.getHours())}:${pad(now.getMinutes())}牌局`;
 }
-
-const DIFFICULTY_LABELS: Record<AiDifficulty, string> = { low: '低', normal: '中', high: '高' };
 
 export default function Lobby() {
   const [rooms, setRooms] = useState<RoomInfo[]>([]);
@@ -83,7 +81,6 @@ export default function Lobby() {
   const [maxRounds, setMaxRounds] = useState(0);
   const [maxMinutes, setMaxMinutes] = useState(0);
   const [tripleDoublePenalty, setTripleDoublePenalty] = useState(false);
-  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('normal');
 
   const createRoom = () => {
     if (!roomName.trim()) {
@@ -95,7 +92,6 @@ export default function Lobby() {
       name: roomName,
       password: roomPass,
       maxRounds, maxMinutes, tripleDoublePenalty,
-      difficulty: aiDifficulty,
     });
   };
 
@@ -170,18 +166,6 @@ export default function Lobby() {
                 <label style={styles.fieldLabel}>比赛最多副数（0不限）<input type="number" min="0" max="10000" value={maxRounds} onChange={e => setMaxRounds(Number(e.target.value))} /></label>
                 <label style={styles.fieldLabel}>比赛分钟数（0不限，打完当前副结算）<input type="number" min="0" max="10000" value={maxMinutes} onChange={e => setMaxMinutes(Number(e.target.value))} /></label>
                 <label style={styles.fieldLabel}><span><input type="checkbox" checked={tripleDoublePenalty} onChange={e => setTripleDoublePenalty(e.target.checked)} />连续三副双上退2级（地方玩法）</span></label>
-                <label style={styles.fieldLabel}>
-                  <span>AI 难度（纯本地引擎）</span>
-                  <select
-                    value={aiDifficulty}
-                    onChange={(e) => setAiDifficulty(e.target.value as AiDifficulty)}
-                    style={styles.select}
-                  >
-                    <option value="low">低 · 快 / 较弱</option>
-                    <option value="normal">中 · 默认</option>
-                    <option value="high">高 · 慢 / 更强</option>
-                  </select>
-                </label>
                 {info && <p style={styles.error}>{info}</p>}
                 <div style={styles.modalBtns}>
                   <button
@@ -225,7 +209,7 @@ export default function Lobby() {
                 <div style={styles.roomInfo}>
                   <span style={styles.roomName}>{room.name}</span>
                   <span style={styles.roomMeta}>
-                    {room.hasPassword ? '🔒 ' : ''}等级{room.level} | {room.playerCount}人/{room.maxPlayers}人 | {room.phase === GamePhase.Waiting ? '开局自动补 AI' : room.aiCount > 0 ? `AIx${room.aiCount}` : '全真人'} | 难度{DIFFICULTY_LABELS[room.aiDifficulty] ?? '中'}
+                    {room.hasPassword ? '🔒 ' : ''}等级{room.level} | {room.playerCount}人/{room.maxPlayers}人 | {room.phase === GamePhase.Waiting ? '开局自动补 AI' : room.aiCount > 0 ? `AIx${room.aiCount}` : '全真人'}
                   </span>
                   {room.phase !== GamePhase.Waiting && !(userId && room.playerIds?.includes(userId)) && (
                     <button

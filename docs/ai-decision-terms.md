@@ -21,7 +21,7 @@
 | `adjustedFromInitial` | 最终是否不同于**初始本地选择**（即策略校验/两墩精修是否改动了初选） |
 | `appliedRules` | 触发的策略校验规则列表（见下） |
 | `action` | 最终执行：`牌型:声明点数:张数`，或 `PASS` |
-| `difficulty` | AI 难度：`low`/`normal`/`high` |
+| `difficulty` | AI 难度：`low`/`normal`/`high`（2026-12-03 起所有房间统一为 `high`；旧记录含三档） |
 | `handSize` | **决策时**自己手牌张数（2026-12-02 修复：此前记录的是出牌后剩余数，且 PASS 行与出牌行含义不一致；旧数据按此口径解释） |
 | `free` | `true`=主动领出（自由出牌），`false`=跟牌/应对上一手 |
 | `lastPattern` | 跟牌时所应对的上一手牌（`type:rank:count`），主动领出时为 `null` |
