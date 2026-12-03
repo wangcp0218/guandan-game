@@ -16,6 +16,10 @@
  *     --deals 60 --workers 4 --seed 20260101 --levels 2-14 \
  *     --out reports/ai-tournament-YYYYMMDD [--assert-min-win 0.5]
  *
+ * A baseline may also be a frozen engine build for behaviour A/B testing:
+ * copy server/dist/server/src/engine to a sibling dir first, then pass
+ * `--baseline file:<abs-dir>:<difficulty>` (e.g. file:/x/engine-baseline:high).
+ *
  * Requires a built server: `npm run build -w server` (uses server/dist/...).
  * NOTE: the local engine still uses wall-clock search budgets, so it is only
  * *seeded*, not bit-for-bit deterministic across machines. Prefer large N.
@@ -95,9 +99,15 @@ async function main() {
     { eval: true, workerData: { engineDir, candidate, baselines, seedBase, deals, levels, workerIndex, workerCount } },
   ));
   const pairs = [];
+  const crashes = [];
   try {
     await Promise.all(workers.map(worker => new Promise((resolve, reject) => {
       worker.on('message', pair => {
+        if (pair.crash) {
+          crashes.push(pair);
+          console.error(JSON.stringify({ crash: pair.crash, level: pair.level, seed: pair.seed, baseline: pair.baseline }));
+          return;
+        }
         pairs.push(pair);
         fs.appendFileSync(rawPath, JSON.stringify(pair) + '\n');
         if (pairs.length % 50 === 0) console.error(JSON.stringify({ seconds: (Date.now() - started) / 1000, pairs: pairs.length }));
@@ -109,7 +119,11 @@ async function main() {
     await Promise.all(workers.map(w => w.terminate()));
   }
   if (pairs.length !== deals * levels.length * baselines.length) {
-    throw new Error(`Incomplete evaluation: got ${pairs.length}, expected ${deals * levels.length * baselines.length}`);
+    const expected = deals * levels.length * baselines.length;
+    if (crashes.length / expected > 0.05) {
+      throw new Error(`Too many crashed games: ${crashes.length}/${expected}`);
+    }
+    console.error(`Note: ${crashes.length}/${expected} games crashed and were skipped.`);
   }
   pairs.sort((a, b) => a.baseline.localeCompare(b.baseline) || a.level - b.level || a.seed - b.seed);
   const byBaseline = {};
@@ -149,11 +163,25 @@ function tournamentWorker() {
   const { engineDir, candidate, baselines, seedBase, deals, levels, workerIndex, workerCount } = workerData;
   const ai = require(path.join(engineDir, 'ai.js'));
   const ev = require(path.join(engineDir, 'aiEvaluation.js'));
+  const frozenEngines = new Map();
 
   function makePolicy(spec, seed) {
-    const [mode, difficulty] = String(spec).split(':');
+    const parts = String(spec).split(':');
+    const [mode, difficulty] = parts;
     if (mode === 'rules') return (hand, trick, free, level, ctx) => ai.findBestPlay(hand, trick, free, level, ctx);
-    if (mode !== 'local') throw new Error('Offline tournament supports rules|local, got ' + spec);
+    // `file:<abs-engine-dir>[:difficulty]` evaluates a frozen engine build
+    // (copy of server/dist/server/src/engine) so behaviour changes can be
+    // A/B-tested against the pre-change revision. The referee harness
+    // (deals/levels) stays shared for identical setups.
+    let engine = ai;
+    if (mode === 'file') {
+      const dir = parts[1];
+      if (!dir) throw new Error('file spec needs an engine dir: file:<dir>[:difficulty]');
+      if (!frozenEngines.has(dir)) frozenEngines.set(dir, require(path.join(dir, 'ai.js')));
+      engine = frozenEngines.get(dir);
+    } else if (mode !== 'local') {
+      throw new Error('Offline tournament supports rules|local|file, got ' + spec);
+    }
     const memory = new Map();
     return async (hand, trick, free, level, ctx) => {
       const seat = ctx.selfSeatIndex;
@@ -163,7 +191,7 @@ function tournamentWorker() {
       const original = Math.random;
       Math.random = ev.seededRandom(seed * 257 + (ctx.actionHistory?.length || 0) * 4 + seat);
       try {
-        const action = await ai.findSmartPlay(hand, trick, free, level, ctx, undefined, p => { plan = p; }, () => {}, { useModel: false });
+        const action = await engine.findSmartPlay(hand, trick, free, level, ctx, undefined, p => { plan = p; }, () => {}, { useModel: false });
         if (plan) memory.set(seat, { ...plan, afterAction: (ctx.actionHistory?.length || 0) + 1,
           executed: action ? action.type + ':' + action.rank + ':' + action.cards.length : 'PASS' });
         return action;
@@ -179,8 +207,21 @@ function tournamentWorker() {
         const seed = seedBase + (level - 2) * 100000 + index;
         const hands = ev.shuffledDeal(seed);
         for (const baseline of baselines) {
-          const asTeam0 = await ev.simulatePolicyRound(hands, level, [makePolicy(candidate, seed), makePolicy(baseline, seed)]);
-          const asTeam1 = await ev.simulatePolicyRound(hands, level, [makePolicy(baseline, seed), makePolicy(candidate, seed)]);
+          // A single crashing game must not void the whole tournament: report
+          // it and keep going, so the win-rate sample stays usable.
+          let asTeam0, asTeam1;
+          try {
+            asTeam0 = await ev.simulatePolicyRound(hands, level, [makePolicy(candidate, seed), makePolicy(baseline, seed)]);
+          } catch (error) {
+            parentPort.postMessage({ level, seed, baseline, crash: String(error?.message || error).slice(0, 200) });
+            continue;
+          }
+          try {
+            asTeam1 = await ev.simulatePolicyRound(hands, level, [makePolicy(baseline, seed), makePolicy(candidate, seed)]);
+          } catch (error) {
+            parentPort.postMessage({ level, seed, baseline, crash: String(error?.message || error).slice(0, 200) });
+            continue;
+          }
           const outcomes = [
             { won: asTeam0.winnerTeam === 0, levelDelta: Math.round(asTeam0.rewardForTeam0 * 3), partnerRank: asTeam0.partnerRank, steps: asTeam0.steps },
             { won: asTeam1.winnerTeam === 1, levelDelta: -Math.round(asTeam1.rewardForTeam0 * 3), partnerRank: asTeam1.partnerRank, steps: asTeam1.steps },

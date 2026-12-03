@@ -369,7 +369,18 @@ export function scorePlay(
     // decision without reversing the ordering between sufficient bombs.
     score += (stake - 1) * 400;
     if (partnerLed) score -= 1000;
-    if (opponentLed && lastPlayer && lastPlayer.cardCount <= 14) score += 650 * stake;
+    // Contest value scales with the leader's proximity to finishing: a
+    // threatening leader (<=10) justifies spending a bomb, a distant one
+    // does not. The old flat +650 for any leader <=14 made early-game bombs
+    // the default reply to ordinary singles/pairs while opponents still
+    // held 11-14 cards (production data: bomb5 over single:4 at 26 cards,
+    // oppMin=14). Reported urgency (<=5) keeps the full bonus on top of
+    // urgentOpponent; guards can still spend bombs on measured evidence.
+    if (opponentLed && lastPlayer) {
+      const proximity = lastPlayer.cardCount <= 10 ? 1
+        : lastPlayer.cardCount <= 14 ? 0.2 : 0;
+      score += 650 * stake * proximity;
+    }
     if (urgentOpponent) score += 600 * stake;
   }
 
@@ -1019,6 +1030,12 @@ export function enforceTeamStrategy(
   context?: AiDecisionContext, analysis?: DecisionAnalysis,
   onCorrection?: (correction: AiPolicyCorrection) => void,
   fullLeadOptions?: CardPattern[],
+  /** Guard depth: the proven_control block re-applies the protection chain to
+   * its replacement via one recursive call. Deeper levels must not re-enter
+   * that block — reported_defence can turn the replacement back into a bomb,
+   * which made the block fire again and recurse until the stack overflowed
+   * (observed in self-play at seed 20361217). */
+  depth = 0,
 ): CardPattern | null {
   const changed = (from: CardPattern | null, to: CardPattern | null, rule: AiPolicyCorrection['rule']) => {
     if (onCorrection && from !== to && (from ? analysisKey(from) : 'PASS') !== (to ? analysisKey(to) : 'PASS')) {
@@ -1214,7 +1231,8 @@ export function enforceTeamStrategy(
   // Compare the actual residual hand across shapes, not just bomb size.
   // A public-card lock preserves the interception, including after a player
   // finishes; rank completion alone must not disable resource conservation.
-  if (!free && last && isBombPattern(proposed) && analysis) {
+  // depth === 0: see the depth parameter — the block must not re-enter itself.
+  if (!free && last && isBombPattern(proposed) && analysis && depth === 0) {
     const bombTurns = analysis.candidates[analysisKey(proposed)]?.remainingTurns;
     const controls = candidates.filter(play => {
       const after = analysis.candidates[analysisKey(play)]?.remainingTurns;
@@ -1226,7 +1244,8 @@ export function enforceTeamStrategy(
     if (controls.length) {
       const control = orderCandidates(controls, hand, level, false, context, analysis)[0];
       // Re-apply partner/report protections to the actual replacement.
-      const guarded = enforceTeamStrategy(control, candidates, hand, last, free, level, context, analysis);
+      const guarded = enforceTeamStrategy(control, candidates, hand, last, free, level, context, analysis,
+        undefined, undefined, depth + 1);
       if (guarded && !isBombPattern(guarded)
         && publicControlEvidence(guarded, hand, level, context)?.unbeatable === true) return changed(proposed, guarded, 'proven_control');
     }
