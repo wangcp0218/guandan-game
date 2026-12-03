@@ -26,8 +26,10 @@
 | `free` | `true`=主动领出（自由出牌），`false`=跟牌/应对上一手 |
 | `lastPattern` | 跟牌时所应对的上一手牌（`type:rank:count`），主动领出时为 `null` |
 | `oppMin` | 未出完的**对手**中最少剩牌数（全部出完为 `null`）——判断局面紧迫程度 |
+| `leadCount` | 所跟牌的**领出者**剩牌数（主动领出为 `null`）——判断竞争/出炸是否值得，比 oppMin 更精确 |
 | `partnerCount` | 队友剩牌数（已出完为 `null`）——判断是否该喂牌/配合 |
 | `nextCount` | 下家剩牌数（已出完为 0）——报牌防守（`reported_defence`）针对的就是这个位置 |
+| `level` | 当局级牌等级——`rank=level` 的牌是级牌（大于 A 小于王），如 level=3 时 `pair:3` 是级牌对 |
 | `elapsedMs` | 该手决策耗时（ms） |
 
 > 以上上下文字段均为公开信息（牌数可从出牌历史推得），不含任何隐藏手牌。

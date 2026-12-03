@@ -36,6 +36,9 @@ test('aiPlay records decision-time handSize and public context fields', async ()
     assert.equal(record.oppMin, 27);
     assert.equal(record.partnerCount, 27);
     assert.equal(record.nextCount, 27);
+    // Free lead: no leader to record; the deal's level is captured.
+    assert.equal(record.leadCount, null);
+    assert.ok(typeof record.level === 'number' && record.level >= 2 && record.level <= 15, `level was ${record.level}`);
   } finally { room.clearPlayers(); }
 });
 
@@ -70,5 +73,8 @@ test('aiPlay records response context when following a trick', async () => {
     assert.equal(record.oppMin, 26);
     assert.equal(record.partnerCount, 27);
     assert.equal(record.nextCount, 27);
+    // The trick leader is seat 0 with 26 cards left.
+    assert.equal(record.leadCount, 26);
+    assert.ok(typeof record.level === 'number');
   } finally { room.clearPlayers(); }
 });
