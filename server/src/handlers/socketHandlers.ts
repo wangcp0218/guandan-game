@@ -6,9 +6,8 @@ import { RoomManager } from '../services/RoomManager';
 import { GameRoom } from '../services/GameRoom';
 import { createUser, findUserByUsername, findUserById, saveGameRecord } from '../db/database';
 import { fetchAvailableAiModels, normalizeAiSelection } from '../engine/llmAi';
-import { normalizeDifficulty } from '../engine/aiDifficulty';
 import { runCoachAnalysis } from '../engine/aiCoach';
-import { GamePhase, type AiProvider } from '../../../shared/types';
+import { GamePhase, type AiDifficulty, type AiProvider } from '../../../shared/types';
 
 const JWT_SECRET = 'oowsp-game-server-secret-2024';
 const roomManager = new RoomManager();
@@ -135,7 +134,7 @@ export function setupSocketHandlers(io: Server) {
       }
     });
 
-    socket.on('create_room', (data: { name: string; password?: string; aiProvider?: AiProvider; aiModel?: string; maxRounds?: number; maxMinutes?: number; tripleDoublePenalty?: boolean; aiUseLLM?: boolean; difficulty?: string }) => {
+    socket.on('create_room', (data: { name: string; password?: string; aiProvider?: AiProvider; aiModel?: string; maxRounds?: number; maxMinutes?: number; tripleDoublePenalty?: boolean; aiUseLLM?: boolean }) => {
       if (!socket.userId) {
         socket.emit('error', { message: '请先登录' });
         return;
@@ -143,7 +142,10 @@ export function setupSocketHandlers(io: Server) {
       const aiModelSelection = normalizeAiSelection(data.aiProvider, data.aiModel);
       // Pure-local difficulty tiers are the default. LLM decisions are opt-in.
       const aiUseLLM = data.aiUseLLM === true;
-      const difficulty = normalizeDifficulty(data.difficulty);
+      // All rooms share one uniform AI difficulty (user decision 2026-12-03):
+      // the strongest local profile. The engine keeps its tier machinery for
+      // evaluation tooling; room creation no longer selects it.
+      const difficulty: AiDifficulty = 'high';
       // A model is only required when the room actually uses LLM decisions.
       if (aiUseLLM && !aiModelSelection.model) {
         socket.emit('error', { message: '请选择 AI 模型' });
