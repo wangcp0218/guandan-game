@@ -47,8 +47,15 @@ export default function GameRoom() {
     setPinnedGroups([]);
   }, [roomId, gameState?.roundNumber]);
 
+  // Arranging is allowed whenever the player is looking at a live hand:
+  // playing, tribute and return-tribute. The server's arrange_hand has no
+  // phase gate either.
+  const canArrangePhase = gameState?.phase === GamePhase.Playing
+    || gameState?.phase === GamePhase.Tribute
+    || gameState?.phase === GamePhase.ReturnTribute;
+
   useEffect(() => {
-    if (!arrangeEnabled || gameState?.phase !== GamePhase.Playing || !myCards.length) return;
+    if (!arrangeEnabled || !canArrangePhase || !myCards.length) return;
     let active = true;
     const timer = window.setTimeout(() => {
       if (!active) return;
@@ -68,7 +75,7 @@ export default function GameRoom() {
       setArrangement({ key: handKey, groups });
     });
     return () => { active = false; window.clearTimeout(timer); };
-  }, [arrangeEnabled, handKey, gameState?.phase]);
+  }, [arrangeEnabled, handKey, canArrangePhase]);
 
   useEffect(() => {
     const deadline = gameState?.actionDeadline;
@@ -611,7 +618,7 @@ export default function GameRoom() {
           )}
         </div>
 
-        {!isSpectator && gameState?.phase === GamePhase.Playing && myCards.length > 0 && (
+        {!isSpectator && myCards.length > 0 && canArrangePhase && (
           <div className="hand-arrange-actions">
             <button
               className="hand-arrange-toggle btn-secondary"
