@@ -1264,6 +1264,11 @@ export function enforceTeamStrategy(
         && play.rank === proposed.rank && play !== proposed))
     && (free || canBeat(play, last, level)));
   const ordered = orderCandidates([...alternatives, proposed], hand, level, free, context, analysis);
+  // undefined = no economy downgrade; null = economy turned the reply into a
+  // pass. `proposed` is never reassigned past this point: the closures above
+  // captured it, and a later assignment would reset their narrowing to the
+  // declared type.
+  let economized: CardPattern | null | undefined;
   for (const lower of ordered) {
     if (lower === proposed) break;
     const lowerTurns = analysis?.candidates[analysisKey(lower)]?.remainingTurns;
@@ -1284,9 +1289,39 @@ export function enforceTeamStrategy(
       && !materiallyBetterSimulation(lower, null, analysis)
       && !productivePartnerTakeover(lower, hand, generateLegalPlays(hand, level), last, level, context)) continue;
     const adjusted = enforceNextPlayerReport(lower, candidates, level, context, hand);
-    return changed(proposed, materiallyBetterSimulation(lower, adjusted, analysis) ? lower : adjusted, 'economy');
+    // Assign instead of returning: the reported-leader lock below gets the
+    // final word over an economy downgrade.
+    economized = changed(proposed,
+      materiallyBetterSimulation(lower, adjusted, analysis) ? lower : adjusted, 'economy');
+    break;
   }
-  return proposed;
+  let result: CardPattern | null = proposed;
+  if (economized !== undefined) {
+    if (!economized) return null;
+    result = economized;
+  }
+  // The next-seat report defence above does not cover the trick LEADER, and
+  // economy may legitimately downgrade a reply: give the reported-leader lock
+  // the final word. A reported opponent who led a single/pair can recapture a
+  // mid-strength reply with their last card and walk out, so escalate the
+  // same-shape reply to the maximum available — unless measured evidence
+  // prefers the smaller one.
+  if (!free && last && context && result
+    && (result.type === PatternType.Single || result.type === PatternType.Pair)
+    && result.type === last.type) {
+    const leaderState = context.players.find(p => p.seatIndex === context.lastPlayPlayerIndex);
+    if (leaderState?.relation === 'opponent' && leaderState.finishRank === null
+      && leaderState.cardCount <= 2) {
+      const strongest = candidates
+        .filter(play => play.type === result!.type && canBeat(play, last, level))
+        .reduce((best, play) => canBeat(play, best, level) ? play : best, result);
+      if (strongest !== result
+        && !materiallyBetterSimulation(result, strongest, analysis)) {
+        return changed(result, strongest, 'reported_defence')!;
+      }
+    }
+  }
+  return result;
 }
 
 /** One final comparison for both model replies and fallback, including PASS.
