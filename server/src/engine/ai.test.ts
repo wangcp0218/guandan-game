@@ -836,3 +836,34 @@ test('low consecutive pairs do not get free use of level and ace controls', () =
   assert.equal(enforceTeamStrategy(low, [low], low.cards, null, true, Rank.Two), low,
     'finishing takes priority over conserving controls');
 });
+
+test('bomb contest bonus tapers with the leader distance from finishing', () => {
+  const hand = cards([
+    [Suit.Spade, Rank.Eight], [Suit.Heart, Rank.Eight],
+    [Suit.Club, Rank.Eight], [Suit.Diamond, Rank.Eight],
+    [Suit.Spade, Rank.Five], [Suit.Heart, Rank.Five],
+    [Suit.Spade, Rank.Nine],
+  ]);
+  const plays = generateLegalPlays(hand, Rank.Two);
+  const bomb = plays.find(play => play.type === PatternType.Bomb4 && play.cards.length === 4)!;
+  const single = plays.find(play => play.type === PatternType.Single && play.cards[0].rank === Rank.Five)!;
+  const ctxFor = (leaderCount: number) => fourPlayerContext({
+    lastPlayPlayerIndex: 1,
+    players: [
+      { seatIndex: 0, cardCount: 20, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: leaderCount, finishRank: null, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 18, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: 16, finishRank: null, relation: 'opponent' },
+    ],
+  });
+  const urgent = scorePlay(bomb, hand, Rank.Two, false, ctxFor(4));
+  const mid = scorePlay(bomb, hand, Rank.Two, false, ctxFor(12));
+  const far = scorePlay(bomb, hand, Rank.Two, false, ctxFor(16));
+  // Full contest bonus for a threatening leader (<=10), 20% at 11-14, none
+  // beyond. The urgent case also stacks the urgentOpponent bonus.
+  assert.ok(urgent - mid >= 650 * 0.8 - 1, `urgent(${urgent}) vs mid(${mid})`);
+  assert.ok(mid - far >= 650 * 0.2 - 1, `mid(${mid}) vs far(${far})`);
+  // A distant leader must not make a bomb outscore an ordinary single reply.
+  assert.ok(scorePlay(single, hand, Rank.Two, false, ctxFor(16))
+    > scorePlay(bomb, hand, Rank.Two, false, ctxFor(16)));
+});
