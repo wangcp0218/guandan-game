@@ -126,12 +126,14 @@ export function buildCoachPrompt(records: any[], decisions: any[]): { system: st
 }
 
 /** Optional request params a model has been observed to reject, so later
- * requests for the same model are compatible on the first attempt. */
-const modelCapabilities = new Map<string, { thinkingDisabled?: boolean; jsonMode?: boolean }>();
+ * requests for the same model are compatible on the first attempt.
+ * `thinking` cascades: 'disabled' (fast, no reasoning) -> 'budget' (bounded
+ * reasoning for always-thinking models) -> 'none' (omit the param). */
+const modelCapabilities = new Map<string, { thinking?: 'disabled' | 'budget' | 'none'; jsonMode?: boolean }>();
 
 /** Coach completion body. `thinking: disabled` and JSON mode are optional
  * optimizations: GLM-5.3-class backends always think and reject the disabled
- * flag, so each param is only sent while (or once) known to be accepted. */
+ * flag, so the thinking param adapts per model (see modelCapabilities). */
 export function buildCoachRequestBody(model: string, system: string, user: string): Record<string, unknown> {
   const caps = modelCapabilities.get(model) || {};
   const body: Record<string, unknown> = {
@@ -145,7 +147,14 @@ export function buildCoachRequestBody(model: string, system: string, user: strin
     // produced empty content. Leave generous headroom (backend allows 131072).
     max_tokens: Number(process.env.COACH_MAX_OUTPUT_TOKENS) || 32768,
   };
-  if (caps.thinkingDisabled !== false) body.thinking = { type: 'disabled' };
+  const thinking = caps.thinking ?? 'disabled';
+  if (thinking === 'disabled') body.thinking = { type: 'disabled' };
+  else if (thinking === 'budget') {
+    // Bound the reasoning of always-thinking models so a full analysis
+    // finishes well inside the request timeout. 0 disables the cap.
+    const budget = Number(process.env.COACH_THINKING_BUDGET) || 8192;
+    if (budget > 0) body.thinking = { type: 'enabled', budget_tokens: budget };
+  }
   if (caps.jsonMode !== false) body.response_format = { type: 'json_object' };
   return body;
 }
@@ -166,11 +175,16 @@ export async function sendCoachRequest(
   });
   let response = await post();
   // Learn which optional param the backend rejects and retry without it.
-  for (let attempt = 0; response.status === 400 && attempt < 2; attempt++) {
+  for (let attempt = 0; response.status === 400 && attempt < 3; attempt++) {
     const text = await response.text();
     const caps = modelCapabilities.get(cfg.model) || {};
-    if (/thinking/i.test(text) && caps.thinkingDisabled !== false) {
-      modelCapabilities.set(cfg.model, { ...caps, thinkingDisabled: false });
+    if (/thinking/i.test(text)) {
+      // Cascade: disabled -> budget -> none. A model rejecting every thinking
+      // syntax ends up with the param omitted entirely.
+      const current = caps.thinking ?? 'disabled';
+      if (current === 'disabled') modelCapabilities.set(cfg.model, { ...caps, thinking: 'budget' });
+      else if (current === 'budget') modelCapabilities.set(cfg.model, { ...caps, thinking: 'none' });
+      else return { ok: false, error: `云端模型返回 HTTP 400: ${text.slice(0, 200)}` };
     } else if (/response_format|json_object/i.test(text) && caps.jsonMode !== false) {
       modelCapabilities.set(cfg.model, { ...caps, jsonMode: false });
     } else {

@@ -118,13 +118,14 @@ test('runCoachAnalysis rejects a bad token without calling the model', async () 
   }
 });
 
-test('sendCoachRequest retries without thinking when the backend rejects it, then remembers', async () => {
+test('sendCoachRequest cascades thinking params for always-thinking models, then remembers', async () => {
   const model = `glm-like-${Math.random().toString(36).slice(2)}`;
   const calls: any[] = [];
+  // GLM-5.3-class: rejects `disabled`, accepts `enabled` + budget_tokens.
   const fetchImpl: any = async (_url: string, init: any) => {
     const body = JSON.parse(init.body);
     calls.push(body);
-    if (body.thinking) {
+    if (body.thinking?.type === 'disabled') {
       return new Response(JSON.stringify({
         error: { message: 'unsupported thinking type for the current model: disabled' },
       }), { status: 400 });
@@ -136,16 +137,42 @@ test('sendCoachRequest retries without thinking when the backend rejects it, the
   const cfg = { baseUrl: 'http://x/v1', apiKey: 'k', model };
   const first = await sendCoachRequest(cfg, 'sys', 'user', { fetchImpl });
   assert.equal(first.ok, true);
-  assert.equal(calls.length, 2, 'first run: 400 on thinking, then retry');
-  assert.ok(calls[0].thinking);
-  assert.equal(calls[1].thinking, undefined);
+  assert.equal(calls.length, 2, 'first run: 400 on thinking:disabled, then bounded retry');
+  assert.equal(calls[0].thinking.type, 'disabled');
+  assert.equal(calls[1].thinking.type, 'enabled');
+  assert.ok(calls[1].thinking.budget_tokens > 0, 'reasoning is bounded');
   assert.ok(calls[1].response_format, 'JSON mode is kept when only thinking was rejected');
   // The learned capability persists: the next run sends a compatible body first.
   calls.length = 0;
   const second = await sendCoachRequest(cfg, 'sys', 'user', { fetchImpl });
   assert.equal(second.ok, true);
   assert.equal(calls.length, 1, 'capability cached: single attempt');
-  assert.equal(calls[0].thinking, undefined);
+  assert.equal(calls[0].thinking.type, 'enabled');
+});
+
+test('sendCoachRequest falls back to omitting thinking entirely for strict backends', async () => {
+  const model = `strict-${Math.random().toString(36).slice(2)}`;
+  const calls: any[] = [];
+  // Rejects every thinking syntax; fine once the param is gone.
+  const fetchImpl: any = async (_url: string, init: any) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    if (body.thinking) {
+      return new Response(JSON.stringify({
+        error: { message: 'unsupported thinking parameter' },
+      }), { status: 400 });
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: '{"summary":"ok"}' } }],
+    }), { status: 200 });
+  };
+  const r = await sendCoachRequest({ baseUrl: 'http://x/v1', apiKey: 'k', model }, 'sys', 'user', { fetchImpl });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 3, 'disabled -> budget -> none');
+  assert.ok(calls[0].thinking);
+  assert.ok(calls[1].thinking);
+  assert.equal(calls[2].thinking, undefined);
+  assert.ok(calls[2].response_format, 'JSON mode survives the thinking cascade');
 });
 
 test('sendCoachRequest surfaces the upstream error body on unrelated 400s', async () => {
