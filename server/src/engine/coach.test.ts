@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  buildCoachPrompt, coachEnabled, resolveCoachProvider, runCoachAnalysis, selectKeyDecisions, verifyCoachToken,
+  buildCoachPrompt, coachEnabled, resolveCoachProvider, runCoachAnalysis, selectKeyDecisions,
+  sendCoachRequest, verifyCoachToken,
 } from './aiCoach';
 
 test('verifyCoachToken enforces COACH_TOKEN', () => {
@@ -115,4 +116,45 @@ test('runCoachAnalysis rejects a bad token without calling the model', async () 
   } finally {
     if (saved === undefined) delete process.env.COACH_TOKEN; else process.env.COACH_TOKEN = saved;
   }
+});
+
+test('sendCoachRequest retries without thinking when the backend rejects it, then remembers', async () => {
+  const model = `glm-like-${Math.random().toString(36).slice(2)}`;
+  const calls: any[] = [];
+  const fetchImpl: any = async (_url: string, init: any) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    if (body.thinking) {
+      return new Response(JSON.stringify({
+        error: { message: 'unsupported thinking type for the current model: disabled' },
+      }), { status: 400 });
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: '{"summary":"ok"}' } }],
+    }), { status: 200 });
+  };
+  const cfg = { baseUrl: 'http://x/v1', apiKey: 'k', model };
+  const first = await sendCoachRequest(cfg, 'sys', 'user', { fetchImpl });
+  assert.equal(first.ok, true);
+  assert.equal(calls.length, 2, 'first run: 400 on thinking, then retry');
+  assert.ok(calls[0].thinking);
+  assert.equal(calls[1].thinking, undefined);
+  assert.ok(calls[1].response_format, 'JSON mode is kept when only thinking was rejected');
+  // The learned capability persists: the next run sends a compatible body first.
+  calls.length = 0;
+  const second = await sendCoachRequest(cfg, 'sys', 'user', { fetchImpl });
+  assert.equal(second.ok, true);
+  assert.equal(calls.length, 1, 'capability cached: single attempt');
+  assert.equal(calls[0].thinking, undefined);
+});
+
+test('sendCoachRequest surfaces the upstream error body on unrelated 400s', async () => {
+  const model = `strict-${Math.random().toString(36).slice(2)}`;
+  const fetchImpl: any = async () => new Response(JSON.stringify({
+    error: { message: 'Prompt length exceeds: the prompt length 99 must less than the maximum input length 10' },
+  }), { status: 400 });
+  const r = await sendCoachRequest({ baseUrl: 'http://x/v1', apiKey: 'k', model }, 's', 'u', { fetchImpl });
+  assert.equal(r.ok, false);
+  assert.match(r.error || '', /Prompt length exceeds/);
+  assert.match(r.error || '', /HTTP 400/);
 });

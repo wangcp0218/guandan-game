@@ -125,6 +125,64 @@ export function buildCoachPrompt(records: any[], decisions: any[]): { system: st
   return { system, user };
 }
 
+/** Optional request params a model has been observed to reject, so later
+ * requests for the same model are compatible on the first attempt. */
+const modelCapabilities = new Map<string, { thinkingDisabled?: boolean; jsonMode?: boolean }>();
+
+/** Coach completion body. `thinking: disabled` and JSON mode are optional
+ * optimizations: GLM-5.3-class backends always think and reject the disabled
+ * flag, so each param is only sent while (or once) known to be accepted. */
+export function buildCoachRequestBody(model: string, system: string, user: string): Record<string, unknown> {
+  const caps = modelCapabilities.get(model) || {};
+  const body: Record<string, unknown> = {
+    model,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+    // Thinking models spend completion tokens on reasoning before the JSON.
+    max_tokens: Number(process.env.COACH_MAX_OUTPUT_TOKENS) || 8192,
+  };
+  if (caps.thinkingDisabled !== false) body.thinking = { type: 'disabled' };
+  if (caps.jsonMode !== false) body.response_format = { type: 'json_object' };
+  return body;
+}
+
+/** POST the coach completion, adapting once per rejected optional param and
+ * reporting the upstream error body (truncated) instead of a bare status. */
+export async function sendCoachRequest(
+  cfg: { baseUrl: string; apiKey: string; model: string },
+  system: string, user: string,
+  options: { signal?: AbortSignal; fetchImpl?: typeof fetch } = {},
+): Promise<{ ok: boolean; data?: any; error?: string }> {
+  const impl = options.fetchImpl || fetch;
+  const post = () => impl(`${cfg.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+    body: JSON.stringify(buildCoachRequestBody(cfg.model, system, user)),
+    signal: options.signal,
+  });
+  let response = await post();
+  // Learn which optional param the backend rejects and retry without it.
+  for (let attempt = 0; response.status === 400 && attempt < 2; attempt++) {
+    const text = await response.text();
+    const caps = modelCapabilities.get(cfg.model) || {};
+    if (/thinking/i.test(text) && caps.thinkingDisabled !== false) {
+      modelCapabilities.set(cfg.model, { ...caps, thinkingDisabled: false });
+    } else if (/response_format|json_object/i.test(text) && caps.jsonMode !== false) {
+      modelCapabilities.set(cfg.model, { ...caps, jsonMode: false });
+    } else {
+      return { ok: false, error: `云端模型返回 HTTP 400: ${text.slice(0, 200)}` };
+    }
+    response = await post();
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    return { ok: false, error: `云端模型返回 HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ''}` };
+  }
+  return { ok: true, data: await response.json() };
+}
+
 export interface CoachResult {
   ok: boolean;
   error?: string;
@@ -162,28 +220,14 @@ export async function runCoachAnalysis(input: {
   const { system, user } = buildCoachPrompt(records, decisions);
   const started = performance.now();
   const controller = new AbortController();
-  const timeout = Number(process.env.COACH_TIMEOUT_MS) || 60000;
+  // Thinking models reason before the JSON, so allow more than the old 60s.
+  const timeout = Number(process.env.COACH_TIMEOUT_MS) || 90000;
   const timer = setTimeout(() => controller.abort(), timeout);
 
   try {
-    const body: Record<string, unknown> = {
-      model: cfg.model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-      max_tokens: Number(process.env.COACH_MAX_OUTPUT_TOKENS) || 4096,
-      thinking: { type: 'disabled' },
-      response_format: { type: 'json_object' },
-    };
-    const response = await fetch(`${cfg.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (!response.ok) return { ok: false, error: `云端模型返回 HTTP ${response.status}` };
-    const data: any = await response.json();
+    const result = await sendCoachRequest(cfg, system, user, { signal: controller.signal });
+    if (!result.ok) return { ok: false, error: result.error };
+    const data: any = result.data;
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) return { ok: false, error: '云端模型返回空内容' };
 
