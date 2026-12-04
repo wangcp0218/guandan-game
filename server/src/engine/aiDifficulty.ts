@@ -18,6 +18,13 @@ export interface DifficultyProfile {
   planningMs: number;
   twoTricks: boolean;
   passBias: number;
+  /** Monte-Carlo sample caps for the one-trick forecast and the two-trick
+   * planner. The wall-clock deadline stays the binding constraint; the cap
+   * only stops unbounded sampling when time remains. The old hardcoded 8
+   * left the high-tier budgets largely unused (high variance, coarse
+   * gain thresholds). */
+  forecastSamples: number;
+  twoTrickSamples: number;
   /** When true the tier skips the heavy analysis/rollout pipeline entirely and
    * plays the fast heuristic — the cheapest, weakest tier. */
   lightweight: boolean;
@@ -25,13 +32,16 @@ export interface DifficultyProfile {
 
 export const DIFFICULTY_PROFILES: Record<AiDifficulty, DifficultyProfile> = {
   low: {
-    budgetMs: 40, maxSamples: 12, forecastMs: 30, planningMs: 0, twoTricks: false, passBias: 120, lightweight: true,
+    budgetMs: 40, maxSamples: 12, forecastMs: 30, planningMs: 0, twoTricks: false, passBias: 120,
+    forecastSamples: 8, twoTrickSamples: 8, lightweight: true,
   },
   normal: {
-    budgetMs: 800, maxSamples: 256, forecastMs: 150, planningMs: 800, twoTricks: false, passBias: 0, lightweight: false,
+    budgetMs: 800, maxSamples: 256, forecastMs: 150, planningMs: 800, twoTricks: false, passBias: 0,
+    forecastSamples: 8, twoTrickSamples: 8, lightweight: false,
   },
   high: {
-    budgetMs: 1500, maxSamples: 384, forecastMs: 250, planningMs: 1500, twoTricks: true, passBias: -60, lightweight: false,
+    budgetMs: 1500, maxSamples: 384, forecastMs: 250, planningMs: 1500, twoTricks: true, passBias: -60,
+    forecastSamples: 32, twoTrickSamples: 24, lightweight: false,
   },
 };
 
