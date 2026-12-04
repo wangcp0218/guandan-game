@@ -276,8 +276,17 @@ export function analyzeEndgameRoutes(
   const maskOf = (play: CardPattern) => play.cards.reduce((mask, card) => mask | bits.get(card.id)!, 0);
   const byMask = new Map(allPlays.map(play => [maskOf(play), play]));
   const full = (1 << hand.length) - 1;
-  const controls = allPlays.filter(play => [PatternType.Single, PatternType.Pair].includes(play.type)
-    && effectiveRank(play.rank, level) >= effectiveRank(Rank.Ace, level));
+  const controls = allPlays.filter(play => {
+    if (isBombPattern(play)) return false;
+    if ([PatternType.Single, PatternType.Pair].includes(play.type)) {
+      return effectiveRank(play.rank, level) >= effectiveRank(Rank.Ace, level);
+    }
+    // A certified unbeatable group (an absolute full house or straight) holds
+    // the lead exactly like a proven ace.
+    return [PatternType.Triple, PatternType.TriplePair, PatternType.Straight,
+      PatternType.ConsecutivePair, PatternType.Plane].includes(play.type)
+      && publicControlEvidence(play, hand, level, context)?.unbeatable === true;
+  });
   const evidence = new Map(controls.map(play => [play, publicControlEvidence(play, hand, level, context)]));
   const shape = (play: CardPattern) => ({ type: play.type, rank: play.rank, length: play.length });
   const routes: Record<string, EndgameRoute> = {};
@@ -525,6 +534,18 @@ export function publicControlEvidence(
   }
   const bombPossible = possibleBombs.some(candidate => candidate.length <= maxReplyCards && canBeat(candidate, play, level));
   let ordinaryResponse = false;
+  // Wildcards fill gaps one slot at a time: a window feasibility check must
+  // compare the TOTAL missing cards against the wildcard count, never per rank.
+  const canFillWindow = (ranks: Rank[], perRank: number) => {
+    let missing = 0;
+    for (const rank of ranks) {
+      // Wildcards themselves are level cards; other ranks need naturals
+      // or wildcard fills. Jokers never appear in these windows.
+      const natural = (counts.get(rank) || 0) - (rank === level ? wilds : 0);
+      if (natural < perRank) missing += perRank - natural;
+    }
+    return missing <= wilds;
+  };
   if (play.type === PatternType.Single) {
     ordinaryResponse = knowledge.unseen.some(card =>
       effectiveRank(card.rank, level) > effectiveRank(play.rank, level));
@@ -535,10 +556,50 @@ export function publicControlEvidence(
         break;
       }
     }
+  } else if (play.type === PatternType.Triple || play.type === PatternType.TriplePair) {
+    // A triple/full house is beaten by a higher triple of the same shape; the
+    // wings of a full house never affect the comparison, but the responder
+    // still needs some pair to attach.
+    const pairWings = play.type === PatternType.Triple
+      || [...counts.keys()].some(rank => canMake(rank, 2));
+    for (let rank = Rank.Two; rank <= Rank.Ace; rank++) {
+      if (pairWings && canMake(rank, 3)
+        && canBeat(abstractPattern(play.type, rank, play.length), play, level)) {
+        ordinaryResponse = true;
+        break;
+      }
+    }
+  } else if (play.type === PatternType.Straight) {
+    // Straights are fixed at five cards here: some five-rank window must be
+    // fully coverable with a higher top card.
+    for (const run of sequenceRanks) {
+      if (canFillWindow(run, 1)
+        && canBeat(abstractPattern(PatternType.Straight, run[run.length - 1], 5), play, level)) {
+        ordinaryResponse = true;
+        break;
+      }
+    }
+  } else if (play.type === PatternType.ConsecutivePair) {
+    for (let start = Rank.Two; start + 2 <= Rank.Ace; start++) {
+      if (canFillWindow([start, start + 1, start + 2] as Rank[], 2)
+        && canBeat(abstractPattern(PatternType.ConsecutivePair, start + 2, 6), play, level)) {
+        ordinaryResponse = true;
+        break;
+      }
+    }
+  } else if (play.type === PatternType.Plane) {
+    for (let start = Rank.Two; start + 1 <= Rank.Ace; start++) {
+      if (canFillWindow([start, start + 1] as Rank[], 3)
+        && canBeat(abstractPattern(PatternType.Plane, start + 1, 6), play, level)) {
+        ordinaryResponse = true;
+        break;
+      }
+    }
   } else {
-    // Only singles and pairs currently receive a lock bonus. Other shapes need
-    // a complete declaration feasibility proof before they can be certified.
-    ordinaryResponse = true;
+    // Only bombs reach this branch (rank bombs, flush straights, king bombs):
+    // nothing non-bomb ever beats a bomb, and possibleBombs above already
+    // enumerated the bombs that could.
+    ordinaryResponse = false;
   }
   const ordinaryResponsePossible = ordinaryResponse && play.length <= maxReplyCards;
   const equalShapePossible = play.length <= maxReplyCards && (play.type === PatternType.Single

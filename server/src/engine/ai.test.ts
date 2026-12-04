@@ -923,3 +923,24 @@ test('the reported-leader lock does not dismantle a natural bomb for the block',
   assert.equal(locked?.type, PatternType.Bomb4, `expected the intact bomb, got ${locked?.type}`);
   assert.equal(locked?.cards.length, 4);
 });
+
+test('leading into an adjacent opponent who can dump their whole hand is priced harder', () => {
+  const hand = cards([
+    [Suit.Spade, Rank.Three], [Suit.Heart, Rank.Four], [Suit.Club, Rank.Five],
+    [Suit.Diamond, Rank.Six], [Suit.Spade, Rank.Seven],
+    [Suit.Heart, Rank.Ace],
+  ]);
+  const straight = generateLegalPlays(hand, Rank.Two).find(p => p.type === PatternType.Straight)!;
+  const ctxFor = (nextCount: number, farCount: number) => fourPlayerContext({
+    players: [
+      { seatIndex: 0, cardCount: hand.length, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: nextCount, finishRank: null, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 12, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: farCount, finishRank: null, relation: 'opponent' },
+    ],
+  });
+  // The adjacent seat answers before anyone can intervene: -700 vs -350.
+  const adjacent = scorePlay(straight, hand, Rank.Two, true, ctxFor(5, 12));
+  const distant = scorePlay(straight, hand, Rank.Two, true, ctxFor(12, 5));
+  assert.equal(adjacent - distant, -350);
+});
