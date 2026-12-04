@@ -9,7 +9,7 @@ import {
 import { declarePatterns, identifyPattern, validWildSubstitutions } from './patterns';
 import { canBeat } from './compare';
 import type { AiDecisionContext } from './llmAi';
-import { buildTeamPlan } from './aiAnalysis';
+import { analysisKey, buildTeamPlan } from './aiAnalysis';
 
 function cards(specs: Array<[Suit, Rank]>): Card[] {
   return specs.map(([suit, rank], index) => ({ id: index + 1, suit, rank }));
@@ -996,4 +996,42 @@ test('passing to a partner who has shown they lack the shape loses the feed bonu
   const willing = scorePass(hand, last as CardPattern, Rank.Two, base);
   const lacking = scorePass(hand, last as CardPattern, Rank.Two, informed);
   assert.equal(willing - lacking, 90, 'the partner feed bonus is gated by shape memory');
+});
+
+test('a partner lead the forecast shows losing is contested, not politely passed', () => {
+  const hand = cards([
+    [Suit.Spade, Rank.King], [Suit.Heart, Rank.King],
+    [Suit.Spade, Rank.Three], [Suit.Heart, Rank.Four],
+  ]);
+  const plays = generateLegalPlays(hand, Rank.Two);
+  const king = plays.find(p => p.type === PatternType.Single && p.cards[0].rank === Rank.King)!;
+  const last = identifyPattern(cards([[Suit.Club, Rank.Seven]]), Rank.Two)!;
+  const ctx = fourPlayerContext({
+    lastPlayPlayerIndex: 2,
+    players: [
+      { seatIndex: 0, cardCount: hand.length, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: 14, finishRank: null, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 14, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: 14, finishRank: null, relation: 'opponent' },
+    ],
+  });
+  const forecast = (teamAhead: number) => ({
+    samples: 8, teamAhead, partnerAhead: teamAhead, allyExit: 0, enemyExit: 0,
+  });
+  const analysisOf = (passAhead: number, replyAhead: number) => ({
+    handTurns: { turns: 3, exact: true },
+    candidates: {},
+    simulation: { status: 'not_endgame', samples: 0, elapsedMs: 0 },
+    trickForecast: {
+      PASS: forecast(passAhead),
+      [analysisKey(king)]: forecast(replyAhead),
+    },
+  } as any);
+  // The partner's weak single will be taken by an opponent (teamAhead 0.25):
+  // a polite pass hands them the lead — the measured king reply (0.75) contests.
+  const contested = enforceTeamStrategy(king, plays, hand, last, false, Rank.Two, ctx, analysisOf(0.25, 0.75));
+  assert.equal(contested?.rank, Rank.King, 'the teammate must take over a losing partner lead');
+  // When the partner's lead holds (teamAhead 0.9), politeness stands.
+  const polite = enforceTeamStrategy(king, plays, hand, last, false, Rank.Two, ctx, analysisOf(0.9, 0.75));
+  assert.equal(polite, null, 'a holding partner lead is left alone');
 });
