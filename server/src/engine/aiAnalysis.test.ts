@@ -8,7 +8,7 @@ import type { DecisionAnalysis } from './aiAnalysis';
 import {
   analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildSeatLedgers, buildTeamRoutes, buildTeamPlan, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickExitGain, twoTrickGain,
   rollout, sampleHiddenHands, sampleHiddenHandsWeighted, enumerateHiddenHands, publicControlEvidence,
-  behaviorConsistencyWeight, inferSeatBeliefs, decisionTempo, passPosition, resourceCost, seatLacksShape, tailControlCost, improvesTrickRoute,
+  behaviorConsistencyWeight, inferSeatBeliefs, decisionTempo, passPosition, resourceCost, seatLacksShape, seatShownMax, tailControlCost, improvesTrickRoute,
 } from './aiAnalysis';
 import { llmFindBestPlay, parseDecisionCheck, parseStrategyPlan, HW_AI_MODEL } from './llmAi';
 import type { AiDecisionContext, AiRecentAction } from './llmAi';
@@ -1746,13 +1746,24 @@ test('seat ledgers remember played shapes, low passes and current-trick passes',
     ],
   });
   const ledgers = buildSeatLedgers(ctx);
-  assert.equal(ledgers.bySeat.get(1)!.playedMax.get(PatternType.Pair), 5);
-  assert.equal(ledgers.bySeat.get(2)!.passedMin.get(PatternType.Pair), 5);
+  assert.equal(seatShownMax(ledgers.bySeat.get(1), PatternType.Pair, Rank.Two), 5);
   assert.ok(ledgers.currentTrickPasses.has(0), 'self passed on the current trick');
   assert.ok(!ledgers.currentTrickPasses.has(2), 'the partner pass belongs to an earlier trick');
   assert.ok(seatLacksShape(ledgers.bySeat.get(2), PatternType.Pair, Rank.Two));
   assert.ok(!seatLacksShape(ledgers.bySeat.get(2), PatternType.Single, Rank.Two), 'singles carry no signal');
   assert.ok(!seatLacksShape(ledgers.bySeat.get(1), PatternType.Pair, Rank.Two), 'no pass recorded');
+  // A level-card pass must not erase an earlier genuine low pass: at level 5
+  // the level pair outranks aces, but the pair:10 pass still counts.
+  const levelLedgers = buildSeatLedgers(ledgerContext({
+    actionHistory: [
+      { seatIndex: 1, action: 'play', pattern: abstract(PatternType.Pair, 10, 2) },
+      { seatIndex: 3, action: 'pass' },
+      { seatIndex: 1, action: 'play', pattern: abstract(PatternType.Pair, 5, 2) },
+      { seatIndex: 3, action: 'pass' },
+    ],
+  }));
+  assert.ok(seatLacksShape(levelLedgers.bySeat.get(3), PatternType.Pair, 5),
+    'the raw-5 level pair must not overwrite the pair:10 signal');
 });
 
 test('a seat that passed on the current trick is not a responder', () => {
@@ -1772,4 +1783,21 @@ test('a seat that passed on the current trick is not a responder', () => {
   const fresh = passPosition(ledgerContext({ lastPlayPlayerIndex: 1 }), last);
   assert.deepEqual(fresh.responders, [2, 3]);
   assert.equal(fresh.partnerMayRespond, true);
+});
+
+test('full-house certification requires wings beyond the triple itself', () => {
+  const deck = createDeck();
+  const take = (rank: Rank, n: number) => deck.filter(c => c.rank === rank).slice(0, n);
+  const hand = [...take(5, 3), ...take(8, 2), ...take(Rank.Ace, 2)];
+  const house = generateLegalPlays(hand, Rank.Two).find(p => p.type === PatternType.TriplePair)!;
+  // Unseen holds exactly three kings plus scattered singles: a higher triple
+  // exists, but no second pair remains to attach — the house is a lock.
+  const kings = take(13, 3);
+  const singles = [3, 4, 6, 7, 9, 10, 11].flatMap(rank => take(rank, 1));
+  const bare = contextFor([hand, [...kings, ...singles.slice(0, 4)], singles.slice(4, 8), singles.slice(8, 11)]);
+  assert.equal(publicControlEvidence(house, hand, Rank.Two, bare)?.unbeatable, true);
+  // With one extra pair the full house is answerable again.
+  const pair = take(3, 2);
+  const winged = contextFor([hand, [...kings, ...pair, ...singles.slice(0, 3)], singles.slice(3, 7), singles.slice(7, 11)]);
+  assert.equal(publicControlEvidence(house, hand, Rank.Two, winged)?.unbeatable, false);
 });

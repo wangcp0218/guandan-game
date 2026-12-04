@@ -761,14 +761,14 @@ export class GameRoom {
 
       // Keep the finishing play on the table. If nobody can beat it, the
       // finishing player's partner catches the trick and leads next.
+      // startTurn broadcasts with the fresh actionDeadline; broadcasting here
+      // too would push the stale deadline to every client first.
       this.advanceTurn();
-      this.broadcastState();
       this.startTurn();
       return { success: true };
     }
 
     this.advanceTurn();
-    this.broadcastState();
     this.startTurn();
     return { success: true };
   }
@@ -803,7 +803,7 @@ export class GameRoom {
     } else {
       this.advanceTurn();
     }
-    this.broadcastState();
+    // startTurn broadcasts with the fresh actionDeadline.
     this.startTurn();
     return { success: true };
   }

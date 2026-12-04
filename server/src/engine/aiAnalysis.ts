@@ -11,16 +11,18 @@ export type ChoosePlay = (
 
 /** The unchanged trick after our PASS: who can still respond, or who gets
  * the next lead (including catch-wind after a finished leader). */
-/** Per-seat public pattern memory: what each seat has played, and the lowest
- * on-table rank they ever passed on per shape. Cards only ever leave a
+/** Per-seat public pattern memory: what each seat has played, and the
+ * on-table ranks they passed on per shape. Cards only ever leave a
  * Guandan hand, so passing on a low pattern is lasting evidence the seat
- * lacks (or is hoarding) that shape. */
+ * lacks (or is hoarding) that shape. Ranks are stored raw and compared
+ * with effectiveRank at query time — level cards outrank aces, so a raw
+ * comparison would let a level-card pass overwrite a genuine low pass. */
 export interface SeatLedger {
   seatIndex: number;
-  /** Highest rank shown per played pattern type (raw rank). */
-  playedMax: Map<PatternType, Rank>;
-  /** Lowest on-table rank this seat ever passed on, per pattern type. */
-  passedMin: Map<PatternType, Rank>;
+  /** Ranks shown per played pattern type (raw). */
+  shownRanks: Map<PatternType, Rank[]>;
+  /** On-table ranks this seat passed on, per pattern type (raw). */
+  passedRanks: Map<PatternType, Rank[]>;
 }
 
 export interface SeatLedgers {
@@ -40,30 +42,25 @@ export function buildSeatLedgers(context: AiDecisionContext): SeatLedgers {
   const ledgerOf = (seatIndex: number) => {
     let ledger = bySeat.get(seatIndex);
     if (!ledger) {
-      ledger = { seatIndex, playedMax: new Map(), passedMin: new Map() };
+      ledger = { seatIndex, shownRanks: new Map(), passedRanks: new Map() };
       bySeat.set(seatIndex, ledger);
     }
     return ledger;
   };
+  const push = (map: Map<PatternType, Rank[]>, type: PatternType, rank: Rank) => {
+    const ranks = map.get(type);
+    if (ranks) ranks.push(rank);
+    else map.set(type, [rank]);
+  };
   let onTable: CardPattern | null = null;
   for (const action of context.actionHistory || context.recentActions || []) {
     if (action.action === 'play' && action.pattern) {
-      const ledger = ledgerOf(action.seatIndex);
-      const shown = ledger.playedMax.get(action.pattern.type);
-      if (shown === undefined || action.pattern.rank > shown) {
-        ledger.playedMax.set(action.pattern.type, action.pattern.rank);
-      }
+      push(ledgerOf(action.seatIndex).shownRanks, action.pattern.type, action.pattern.rank);
       onTable = action.pattern;
       currentTrickPasses.clear();
     } else if (action.action === 'pass') {
       currentTrickPasses.add(action.seatIndex);
-      if (onTable) {
-        const ledger = ledgerOf(action.seatIndex);
-        const passed = ledger.passedMin.get(onTable.type);
-        if (passed === undefined || onTable.rank < passed) {
-          ledger.passedMin.set(onTable.type, onTable.rank);
-        }
-      }
+      if (onTable) push(ledgerOf(action.seatIndex).passedRanks, onTable.type, onTable.rank);
     }
   }
   const ledgers = { bySeat, currentTrickPasses };
@@ -76,8 +73,16 @@ export function buildSeatLedgers(context: AiDecisionContext): SeatLedgers {
  * everyone passes low singles to keep controls, so they carry no signal. */
 export function seatLacksShape(ledger: SeatLedger | undefined, type: PatternType, level: number): boolean {
   if (!ledger || type === PatternType.Single) return false;
-  const minPassed = ledger.passedMin.get(type);
-  return minPassed !== undefined && effectiveRank(minPassed, level) < effectiveRank(Rank.Queen, level);
+  const passed = ledger.passedRanks.get(type);
+  return !!passed?.some(rank => effectiveRank(rank, level) < effectiveRank(Rank.Queen, level));
+}
+
+/** The strongest rank a seat has shown for a shape, by effective strength. */
+export function seatShownMax(ledger: SeatLedger | undefined, type: PatternType, level: number): Rank | undefined {
+  const shown = ledger?.shownRanks.get(type);
+  if (!shown?.length) return undefined;
+  return shown.reduce((best, rank) =>
+    effectiveRank(rank, level) > effectiveRank(best, level) ? rank : best);
 }
 
 export function passPosition(context: AiDecisionContext, last?: CardPattern | null) {
@@ -632,15 +637,21 @@ export function publicControlEvidence(
   } else if (play.type === PatternType.Triple || play.type === PatternType.TriplePair) {
     // A triple/full house is beaten by a higher triple of the same shape; the
     // wings of a full house never affect the comparison, but the responder
-    // still needs some pair to attach.
-    const pairWings = play.type === PatternType.Triple
-      || [...counts.keys()].some(rank => canMake(rank, 2));
+    // still needs some pair to attach — from the cards LEFT after the triple,
+    // never reusing the same rank or the same wildcard budget.
     for (let rank = Rank.Two; rank <= Rank.Ace; rank++) {
-      if (pairWings && canMake(rank, 3)
-        && canBeat(abstractPattern(play.type, rank, play.length), play, level)) {
-        ordinaryResponse = true;
-        break;
-      }
+      if (!canMake(rank, 3) || !canBeat(abstractPattern(play.type, rank, play.length), play, level)) continue;
+      if (play.type === PatternType.Triple) { ordinaryResponse = true; break; }
+      const natural = (counts.get(rank) || 0) - (rank === level ? wilds : 0);
+      const wildsLeft = wilds - Math.max(0, 3 - natural);
+      const wings = [...counts.keys()].some(wingRank => {
+        if (wingRank === rank) return false;
+        const wingNatural = (counts.get(wingRank) || 0) - (wingRank === level ? wilds : 0);
+        // Leftover wildcards fill one gap below the jokers; as level cards
+        // they natively count toward a level pair.
+        return wingNatural + (wingRank > Rank.Ace ? 0 : wildsLeft) >= 2;
+      });
+      if (wings) { ordinaryResponse = true; break; }
     }
   } else if (play.type === PatternType.Straight) {
     // Straights are fixed at five cards here: some five-rank window must be
