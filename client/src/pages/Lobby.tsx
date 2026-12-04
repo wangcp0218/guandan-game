@@ -4,11 +4,10 @@ import { useAuthStore, useGameStore } from '../stores/gameStore';
 import { getSocket } from '../hooks/useSocket';
 import { GamePhase, RoomInfo } from '../sharedTypes';
 import { GIT_VERSION } from '../buildInfo';
+import { md5Hex } from '../utils/md5';
 
 function defaultRoomName() {
-  const now = new Date();
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${pad(now.getMonth() + 1)}月${pad(now.getDate())}日 ${pad(now.getHours())}:${pad(now.getMinutes())}牌局`;
+  return md5Hex(Date.now().toString()).slice(0, 6);
 }
 
 export default function Lobby() {
