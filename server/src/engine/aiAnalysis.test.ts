@@ -6,9 +6,9 @@ import { createDeck } from './card';
 import { findBestPlay, generateLegalPlays, findSmartPlay, enforceTeamStrategy, finalizeAiDecision, limitModelCandidates, removeWastefulWildRealizations, groundStrategyPlan, pruneOpeningWildLeads } from './ai';
 import type { DecisionAnalysis } from './aiAnalysis';
 import {
-  analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildTeamRoutes, buildTeamPlan, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickExitGain, twoTrickGain,
+  analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildSeatLedgers, buildTeamRoutes, buildTeamPlan, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickExitGain, twoTrickGain,
   rollout, sampleHiddenHands, sampleHiddenHandsWeighted, enumerateHiddenHands, publicControlEvidence,
-  behaviorConsistencyWeight, inferSeatBeliefs, decisionTempo, resourceCost, tailControlCost, improvesTrickRoute,
+  behaviorConsistencyWeight, inferSeatBeliefs, decisionTempo, passPosition, resourceCost, seatLacksShape, tailControlCost, improvesTrickRoute,
 } from './aiAnalysis';
 import { llmFindBestPlay, parseDecisionCheck, parseStrategyPlan, HW_AI_MODEL } from './llmAi';
 import type { AiDecisionContext, AiRecentAction } from './llmAi';
@@ -1717,4 +1717,59 @@ test('a king bomb is certified unbeatable when all four jokers are held', () => 
   const scattered = [5, 6, 7, 8, 9, 10].flatMap(rank => deck.filter(card => card.rank === rank).slice(0, 2));
   const ctx = contextFor([hand, scattered.slice(0, 7), scattered.slice(7, 14), scattered.slice(14, 21)]);
   assert.equal(publicControlEvidence(king, hand, Rank.Two, ctx)?.unbeatable, true);
+});
+
+function ledgerContext(overrides: Partial<AiDecisionContext> = {}): AiDecisionContext {
+  return {
+    selfSeatIndex: 0, partnerSeatIndex: 2, lastPlayPlayerIndex: 1,
+    roundNumber: 1, teamLevels: [Rank.Two, Rank.Two], leadingTeam: 0, passCount: 0,
+    actionHistory: [], recentActions: [],
+    players: [
+      { seatIndex: 0, cardCount: 20, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: 20, finishRank: null, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 20, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: 20, finishRank: null, relation: 'opponent' },
+    ],
+    ...overrides,
+  };
+}
+const abstract = (type: PatternType, rank: Rank, length: number): CardPattern => ({ type, rank, length, cards: [] });
+
+test('seat ledgers remember played shapes, low passes and current-trick passes', () => {
+  const ctx = ledgerContext({
+    lastPlayPlayerIndex: 3, passCount: 1,
+    actionHistory: [
+      { seatIndex: 1, action: 'play', pattern: abstract(PatternType.Pair, 5, 2) },
+      { seatIndex: 2, action: 'pass' },
+      { seatIndex: 3, action: 'play', pattern: abstract(PatternType.Straight, 9, 5) },
+      { seatIndex: 0, action: 'pass' },
+    ],
+  });
+  const ledgers = buildSeatLedgers(ctx);
+  assert.equal(ledgers.bySeat.get(1)!.playedMax.get(PatternType.Pair), 5);
+  assert.equal(ledgers.bySeat.get(2)!.passedMin.get(PatternType.Pair), 5);
+  assert.ok(ledgers.currentTrickPasses.has(0), 'self passed on the current trick');
+  assert.ok(!ledgers.currentTrickPasses.has(2), 'the partner pass belongs to an earlier trick');
+  assert.ok(seatLacksShape(ledgers.bySeat.get(2), PatternType.Pair, Rank.Two));
+  assert.ok(!seatLacksShape(ledgers.bySeat.get(2), PatternType.Single, Rank.Two), 'singles carry no signal');
+  assert.ok(!seatLacksShape(ledgers.bySeat.get(1), PatternType.Pair, Rank.Two), 'no pass recorded');
+});
+
+test('a seat that passed on the current trick is not a responder', () => {
+  const last = abstract(PatternType.Pair, 8, 2);
+  // Seat 1 leads a pair; the partner (seat 2) already passed; self decides now.
+  const ctx = ledgerContext({
+    lastPlayPlayerIndex: 1, passCount: 1,
+    actionHistory: [
+      { seatIndex: 1, action: 'play', pattern: last },
+      { seatIndex: 2, action: 'pass' },
+    ],
+  });
+  const position = passPosition(ctx, last);
+  assert.deepEqual(position.responders, [3]);
+  assert.equal(position.partnerMayRespond, false);
+  // Without the pass the partner remains a responder.
+  const fresh = passPosition(ledgerContext({ lastPlayPlayerIndex: 1 }), last);
+  assert.deepEqual(fresh.responders, [2, 3]);
+  assert.equal(fresh.partnerMayRespond, true);
 });

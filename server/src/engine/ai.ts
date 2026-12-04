@@ -6,7 +6,7 @@ import {
 import { canBeat, isBombPattern } from './compare';
 import { llmFindBestPlay, normalizeAiSelection, DEFAULT_AI_SELECTION, LOCAL_AI_MODEL, HW_AI_MODEL } from './llmAi';
 import type { AiDecisionContext, AiStrategyPlan } from './llmAi';
-import { analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildTeamPlan, buildTeamRoutes, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickGain, decisionTempo, enforceReportedNextPlayerMaximum, passPosition, publicControlEvidence, rankBombChanges, resourceCost, tailControlCost } from './aiAnalysis';
+import { analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildSeatLedgers, buildTeamPlan, buildTeamRoutes, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickGain, decisionTempo, enforceReportedNextPlayerMaximum, passPosition, publicControlEvidence, rankBombChanges, resourceCost, seatLacksShape, tailControlCost } from './aiAnalysis';
 import { improvesTrickRoute } from './aiAnalysis';
 import type { DecisionAnalysis, SampleResult, TeamPlan, PublicKnowledge } from './aiAnalysis';
 import { resolveDifficultyProfile } from './aiDifficulty';
@@ -406,6 +406,13 @@ export function scorePlay(
       const exposesReportedShape = opponent.cardCount === 1 && play.type === PatternType.Single
         || opponent.cardCount === 2 && play.type === PatternType.Pair;
       if (exposesReportedShape) score -= opponent.seatIndex === nextSeat ? 900 : 260;
+    }
+    // 出对手难受的牌: an opponent who passed on a low pattern of this shape
+    // has shown it cannot answer — pressing that shape is the uncomfortable
+    // lead. Cards only leave hands, so the evidence lasts all round.
+    if (opponents.some(opponent => seatLacksShape(
+      buildSeatLedgers(context).bySeat.get(opponent.seatIndex), play.type, currentLevel))) {
+      score += 130;
     }
   }
 
@@ -902,7 +909,8 @@ export function scorePass(
   if (lastPlayer?.relation === 'opponent' && controlStreak > 1) {
     score -= Math.min(3, controlStreak - 1) * 140 * roundStake(context);
   }
-  if (nextPlayer?.relation === 'partner' && nextPlayer.cardCount <= 5) score += 90;
+  if (nextPlayer?.relation === 'partner' && nextPlayer.cardCount <= 5
+    && !seatLacksShape(buildSeatLedgers(context).bySeat.get(nextPlayer.seatIndex), last.type, level)) score += 90;
   if (nextPlayer?.relation === 'opponent' && nextPlayer.cardCount <= 5) score -= 140;
   // Holding fragile resources is valuable even when their immediate response is legal.
   const counts = getRankCounts(hand);
