@@ -1312,12 +1312,31 @@ export function enforceTeamStrategy(
     const leaderState = context.players.find(p => p.seatIndex === context.lastPlayPlayerIndex);
     if (leaderState?.relation === 'opponent' && leaderState.finishRank === null
       && leaderState.cardCount <= 2) {
-      const strongest = candidates
-        .filter(play => play.type === result!.type && canBeat(play, last, level))
-        .reduce((best, play) => canBeat(play, best, level) ? play : best, result);
-      if (strongest !== result
-        && !materiallyBetterSimulation(result, strongest, analysis)) {
-        return changed(result, strongest, 'reported_defence')!;
+      // An already-unbeatable reply cannot be recaptured: escalating would
+      // only hand over a stronger control for nothing.
+      const unbeatable = publicControlEvidence(result, hand, level, context)?.unbeatable === true;
+      if (!unbeatable) {
+        let strongest = candidates
+          .filter(play => play.type === result!.type && canBeat(play, last, level))
+          .reduce((best, play) => canBeat(play, best, level) ? play : best, result);
+        // Do not dismantle a natural bomb for the lock: an intact bomb of the
+        // same rank group blocks the reported shape just as well (a <=2-card
+        // leader cannot answer a bomb). Mirrors the next-seat defence.
+        if (strongest !== result) {
+          const held = getRankCounts(hand);
+          const splitRank = strongest.cards.find(c => (held.get(c.rank)?.length || 0) >= 4)?.rank;
+          if (splitRank !== undefined) {
+            const intact = candidates.filter(play => isBombPattern(play)
+              && play.cards.every(c => c.rank === splitRank && !isWildCard(c, level))
+              && play.cards.length === held.get(splitRank)!.length);
+            const bomb = intact.sort((a, b) => canBeat(a, b, level) ? 1 : canBeat(b, a, level) ? -1 : 0)[0];
+            if (bomb) strongest = bomb;
+          }
+          if (strongest !== result
+            && !materiallyBetterSimulation(result, strongest, analysis)) {
+            return changed(result, strongest, 'reported_defence')!;
+          }
+        }
       }
     }
   }
@@ -1772,7 +1791,8 @@ export async function findSmartPlay(
     const evidence = analysis.twoTricks;
     const before = evidence?.[key(accepted)];
     if (!before || !evidence || accepted?.cards.length === hand.length
-      || corrections.some(note => note.rule === 'last_defender' || note.rule === 'deny_double_win')
+      || corrections.some(note => note.rule === 'last_defender' || note.rule === 'deny_double_win'
+        || note.rule === 'reported_defence')
       || analysis.candidates[key(accepted)]?.endgameRoute?.controlProven) return accepted;
     let best = accepted;
     let gain = 0;
