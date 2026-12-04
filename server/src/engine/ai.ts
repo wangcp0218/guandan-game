@@ -522,6 +522,11 @@ export interface CompressedAiCandidates {
 }
 
 const MODEL_ACTION_LIMIT = 24;
+/** The pure-local pipeline has no prompt to fit: 24 was an LLM-era cap that
+ * silently dropped non-obvious wildcard-substitution plays (60-120 distinct
+ * declarations on 27-card hands) before the hand-turn analysis could see
+ * them. 64 keeps the measured shortlist (40) fed with better candidates. */
+const LOCAL_ACTION_LIMIT = 64;
 
 /** Bound prompt size without deleting an entire strategic family. Input is
  * already heuristic-ordered; round-robin selection preserves representatives
@@ -1651,7 +1656,7 @@ export async function findSmartPlay(
   const largeDeal = context && (hand.length > 10 || context.players.reduce((n, seat) => n + seat.cardCount, 0) > 24);
   const earlyForecast = largeDeal ? forecastTrick(hand, completeCompressed.plays, isFreePlay ? null : lastPattern,
     currentLevel, context, generateLegalPlays, performance.now() + profile.forecastMs) : undefined;
-  if (earlyForecast && completeCompressed.plays.length > MODEL_ACTION_LIMIT) {
+  if (earlyForecast && completeCompressed.plays.length > LOCAL_ACTION_LIMIT) {
     // Preserve alternatives with observed finish/denial potential before the
     // prompt cap. Local ordering breaks ties between physical realizations.
     const routes = completeCompressed.plays.map(play => ({ play, f: earlyForecast[analysisKey(play)] }));
@@ -1661,7 +1666,7 @@ export async function findSmartPlay(
       if (sorted[0].f[goal] !== sorted[sorted.length - 1].f[goal]) routeKeys.add(analysisKey(sorted[0].play));
     }
   }
-  const compressed = limitModelCandidates(completeCompressed, MODEL_ACTION_LIMIT, routeKeys);
+  const compressed = limitModelCandidates(completeCompressed, LOCAL_ACTION_LIMIT, routeKeys);
   legalPlays = retainNextPlayerReportMaximum(
     compressed.plays, completeLegalPlays, currentLevel, context,
   );

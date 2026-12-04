@@ -1,6 +1,7 @@
 import { Card, CardPattern, PatternType, Rank, Suit } from '../../../shared/types';
 import { createDeck, effectiveRank } from './card';
 import { canBeat, isBombPattern } from './compare';
+import { resolveDifficultyProfile } from './aiDifficulty';
 import type { AiDecisionContext, AiRecentAction } from './llmAi';
 
 export type ChoosePlay = (
@@ -174,7 +175,9 @@ export function forecastTrick(hand: Card[], candidates: CardPattern[], last: Car
   if (enumerateOnly && !deals) return;
   let weightSum = 0;
   const totals = roots.map(() => ({ samples: 0, teamAhead: 0, partnerAhead: 0, allyExit: 0, enemyExit: 0 }));
-  for (let sample = 0; sample < (deals?.length ?? 8) && performance.now() < deadline; sample++) {
+  // Sample cap scales with the difficulty profile; the deadline still binds.
+  const sampleCap = deals?.length ?? resolveDifficultyProfile(context.difficulty).forecastSamples;
+  for (let sample = 0; sample < sampleCap && performance.now() < deadline; sample++) {
     const deal = deals ? deals[sample] : sampleHiddenHandsWeighted(hand, context, knowledge, level, random, 2);
     if (!deal) break;
     const weight = deals ? behaviorConsistencyWeight(deal, context, level) : 1;
@@ -1030,7 +1033,9 @@ export async function forecastTwoTricks(
     return { turnAdvantage, controlBalance, readyLead };
   };
   const ownTeam = context.selfSeatIndex % 2;
-  for (let sample = 0; sample < 8; sample++) {
+  // Sample cap scales with the difficulty profile; the deadline still binds.
+  const sampleCap = resolveDifficultyProfile(context.difficulty).twoTrickSamples;
+  for (let sample = 0; sample < sampleCap; sample++) {
     await new Promise<void>(resolve => setImmediate(resolve));
     if (performance.now() >= deadline) break;
     const deal = sampleHiddenHandsWeighted(hand, context, knowledge, level, random, 2);
@@ -1192,8 +1197,24 @@ export async function analyzeDecision(
   // Cache local-policy decisions by public state and that player's own sampled
   // hand. This cache never contains another player's real hand.
   const policyCache = new Map<string, CardPattern | null>();
+  // The full action history feeds public knowledge (unseen cards, control
+  // streaks), so it belongs in the key — but JSON.stringify of 60-90 actions
+  // per lookup dwarfed the rollout cost. Two order-sensitive 32-bit hashes
+  // make collisions practically impossible at string-key prices.
+  const historyKey = (actions: AiRecentAction[]) => {
+    let a = 5381, b = 52711;
+    for (const action of actions) {
+      a = (Math.imul(a, 33) + action.seatIndex + 1) | 0;
+      b = (Math.imul(b, 31) + action.seatIndex + 7) | 0;
+      if (action.pattern) for (const card of action.pattern.cards) {
+        a = (Math.imul(a, 33) + card.id) | 0;
+        b = (Math.imul(b, 31) + card.id) | 0;
+      }
+    }
+    return `${a}:${b}`;
+  };
   const policy: ChoosePlay = (cards, trick, free, currentLevel, state) => {
-    const key = `${cards.map(c => c.id).sort((a, b) => a - b)}|${trick?.type}:${trick?.rank}:${trick?.length}|${state.selfSeatIndex}:${state.lastPlayPlayerIndex}:${state.passCount}|${state.players.map(p => `${p.cardCount}:${p.finishRank}`)}|${JSON.stringify(state.actionHistory)}`;
+    const key = `${cards.map(c => c.id).sort((a, b) => a - b)}|${trick?.type}:${trick?.rank}:${trick?.length}|${state.selfSeatIndex}:${state.lastPlayPlayerIndex}:${state.passCount}|${state.players.map(p => `${p.cardCount}:${p.finishRank}`)}|${historyKey(state.actionHistory || [])}`;
     if (!policyCache.has(key)) policyCache.set(key, choose(cards, trick, free, currentLevel, state));
     return policyCache.get(key)!;
   };
