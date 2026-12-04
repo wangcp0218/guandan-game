@@ -898,3 +898,28 @@ test('a reported opponent leader locks the same-shape reply to the maximum', () 
   const finished = enforceTeamStrategy(queen, plays, hand, last, false, Rank.Two, ctxFor(0, 1));
   assert.equal(finished?.rank, Rank.Queen);
 });
+
+test('the reported-leader lock does not dismantle a natural bomb for the block', () => {
+  const hand = cards([
+    [Suit.Spade, Rank.King],
+    [Suit.Spade, Rank.Ace], [Suit.Heart, Rank.Ace], [Suit.Diamond, Rank.Ace], [Suit.Club, Rank.Ace],
+    [Suit.Spade, Rank.Three], [Suit.Heart, Rank.Three],
+  ]);
+  const plays = generateLegalPlays(hand, Rank.Two);
+  const last = identifyPattern(cards([[Suit.Diamond, Rank.Queen]]), Rank.Two)!;
+  const king = plays.find(play => play.type === PatternType.Single && play.cards[0].rank === Rank.King)!;
+  const ctx = fourPlayerContext({
+    lastPlayPlayerIndex: 1,
+    players: [
+      { seatIndex: 0, cardCount: hand.length, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: 2, finishRank: null, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 12, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: 12, finishRank: null, relation: 'opponent' },
+    ],
+  });
+  // The maximum single (an ace) would split the natural bomb: the lock must
+  // spend the intact bomb instead, which a <=2-card leader cannot answer.
+  const locked = enforceTeamStrategy(king, plays, hand, last, false, Rank.Two, ctx);
+  assert.equal(locked?.type, PatternType.Bomb4, `expected the intact bomb, got ${locked?.type}`);
+  assert.equal(locked?.cards.length, 4);
+});

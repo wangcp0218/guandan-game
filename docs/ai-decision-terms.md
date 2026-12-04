@@ -10,7 +10,7 @@
 | 纯规则首选 | （内部 `ruleResult`） | `findBestPlay` 单遍启发式的首选，未经深度分析 |
 | **初始本地选择** | `initialPick` | 用本地分析把候选**重排后**的最高分手；**尚未经过策略校验/两墩精修** |
 | **策略校验后** | `afterGuards` | 经策略护栏（`finalizeAiDecision`）校验后的选择，可能被改 |
-| **两墩精修后** | `afterTwoTricks` | 两墩预测发现更优时再调整（**仅 high 难度启用**） |
+| **两墩精修后** | `afterTwoTricks` | 两墩预测发现更优时再调整（**仅 high 难度启用**；不覆盖 `reported_defence`/`deny_double_win`/`last_defender` 的安全封锁） |
 | **最终出牌** | `finalPick` | 实际执行的牌 |
 
 ## 关键字段
@@ -46,7 +46,7 @@
 | `control_spend` / `economy` | 节省控制资源/牌力 |
 | `opening_resource` | 开局不用王/炸弹等控制资源 |
 | `bomb_structure` | 避免拆散自然炸弹 |
-| `reported_defence` | 针对报牌的防守升级：下家报牌（剩 1-2 张）时选同牌型最强响应；**报牌对手领出时**（剩 ≤2 张）同牌型响应也升级到最大，防止其用最后一张反压出完 |
+| `reported_defence` | 针对报牌的防守升级：下家报牌（剩 1-2 张）时选同牌型最强响应；**报牌对手领出时**（剩 ≤2 张）同牌型响应也升级到最大，防止其用最后一张反压出完（已公开无敌则不升级；升级会拆自然炸时改为出整炸封锁） |
 | `team_trick` / `team_lead` / `partner_cooperation` | 配合队友的调整 |
 | `paired_outcome` | 配对推演证据显示另一行动更优 |
 | `two_tricks` / `two_trick_position` | 两墩精修调整（**仅 high 难度启用**；normal/low 下 `afterTwoTricks` 恒等于 `afterGuards`，属设计而非故障） |
