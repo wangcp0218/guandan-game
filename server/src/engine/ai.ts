@@ -1240,7 +1240,18 @@ export function enforceTeamStrategy(
   const partnerLed = !free && last && context
     && context.lastPlayPlayerIndex === context.partnerSeatIndex;
   if (partnerLed && last) {
-    if (!blocksReportedSingle(proposed, last, hand, level, context)
+    // A polite pass only preserves the partner's lead when the lead actually
+    // holds: when the one-cycle forecast shows an opponent taking the trick,
+    // passing hands them the lead. Contest instead when the measured response
+    // keeps the team ahead more often than passing does. Without forecast
+    // evidence the historical politeness stands.
+    const passForecast = analysis?.trickForecast?.PASS;
+    const responseForecast = proposed ? analysis?.trickForecast?.[analysisKey(proposed)] : undefined;
+    const leadHolds = !passForecast || passForecast.samples < 4 || passForecast.teamAhead >= 0.5;
+    const contestBetter = !responseForecast || responseForecast.samples < 4
+      || responseForecast.teamAhead > (passForecast?.teamAhead ?? 0);
+    if ((leadHolds || !contestBetter)
+      && !blocksReportedSingle(proposed, last, hand, level, context)
       && !materiallyBetterSimulation(proposed, null, analysis)
       && !replyImprovesOnPass(proposed, hand, level, analysis)
       && !productivePartnerTakeover(proposed, hand, generateLegalPlays(hand, level), last, level, context)) {
