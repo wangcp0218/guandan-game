@@ -1492,7 +1492,11 @@ test('a same-strength unseen control makes a grouped-exit probe conditional', as
   assert.equal(route.sameShapeControl, true);
   assert.equal(route.controlProven, false);
   assert.equal(route.exit?.type, PatternType.TriplePair);
-  assert.equal(finalizeAiDecision(house, all, hand, null, true, Rank.Two, ctx, analysis)?.rank, probe.rank);
+  // Multi-shape certification now recognises this full house as an absolute
+  // control (no higher triple or bomb remains unseen), so the unbeatable-
+  // control protection keeps it instead of swapping in the conditional
+  // probe whose recapture loses to the same-strength unseen ace.
+  assert.equal(finalizeAiDecision(house, all, hand, null, true, Rank.Two, ctx, analysis)?.rank, house.rank);
 });
 
 test('two-trick evidence compares identical deals through the next free lead', async () => {
@@ -1674,4 +1678,43 @@ test('paired nonterminal leaves compare actual exits, control and the next free 
   assert.equal(twoTrickGain(intact, broken), 0);
   assert.equal(twoTrickGain(broken, { ...intact, enemyExit: 0.125 }), 0);
   assert.equal(twoTrickGain(broken, { ...intact, position: { ...intact.position!, controlBalance: -1 } }), 0);
+});
+
+test('multi-card groups can be certified unbeatable', () => {
+  const deck = createDeck();
+  const take = (rank: Rank, n: number) => deck.filter(c => c.rank === rank).slice(0, n);
+  const hand = [...take(5, 3), ...take(8, 2), ...take(Rank.Ace, 2)];
+  const all = generateLegalPlays(hand, Rank.Two);
+  const house = all.find(p => p.type === PatternType.TriplePair)!;
+  // Opponents hold scattered pairs only: no higher triple and no bomb.
+  const scattered = [3, 4, 6, 7, 10, 11, 13].flatMap(rank => take(rank, 2));
+  const calm = contextFor([hand, scattered.slice(0, 7), scattered.slice(7), []]);
+  assert.equal(publicControlEvidence(house, hand, Rank.Two, calm)?.unbeatable, true);
+  // Three unseen sixes make a higher full house possible.
+  const threatening = [3, 4, 7, 10, 11, 13].flatMap(rank => take(rank, 2));
+  const hot = contextFor([hand, [...take(6, 3), ...threatening.slice(0, 4)], threatening.slice(4), []]);
+  assert.equal(publicControlEvidence(house, hand, Rank.Two, hot)?.unbeatable, false);
+});
+
+test('a straight is certified when no higher window is coverable', () => {
+  const deck = createDeck();
+  const take = (rank: Rank, n: number) => deck.filter(c => c.rank === rank).slice(0, n);
+  const deck2 = createDeck();
+  const one = (rank: Rank, suit: Suit) => deck2.find(card => card.rank === rank && card.suit === suit)!;
+  const hand = [one(3, Suit.Spade), one(4, Suit.Heart), one(5, Suit.Club), one(6, Suit.Diamond), one(7, Suit.Spade), ...take(Rank.Ace, 2)];
+  const straight = generateLegalPlays(hand, Rank.Two).find(p => p.type === PatternType.Straight)!;
+  // Four distinct ranks held by the opponents: no five-window above 7 fits.
+  const unseen = [9, 10, 11, 13].flatMap(rank => take(rank, 2));
+  const ctx = contextFor([hand, unseen.slice(0, 4), unseen.slice(4), []]);
+  assert.equal(publicControlEvidence(straight, hand, Rank.Two, ctx)?.unbeatable, true);
+});
+
+test('a king bomb is certified unbeatable when all four jokers are held', () => {
+  const deck = createDeck();
+  const jokers = deck.filter(card => card.rank === Rank.SmallJoker || card.rank === Rank.BigJoker);
+  const hand = [...jokers, deck.find(card => card.rank === 3)!];
+  const king = generateLegalPlays(hand, Rank.Two).find(p => p.type === PatternType.KingBomb)!;
+  const scattered = [5, 6, 7, 8, 9, 10].flatMap(rank => deck.filter(card => card.rank === rank).slice(0, 2));
+  const ctx = contextFor([hand, scattered.slice(0, 7), scattered.slice(7, 14), scattered.slice(14, 21)]);
+  assert.equal(publicControlEvidence(king, hand, Rank.Two, ctx)?.unbeatable, true);
 });

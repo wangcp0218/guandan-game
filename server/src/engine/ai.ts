@@ -390,12 +390,18 @@ export function scorePlay(
   if (isFreePlay && context) {
     const plan = teamPlan ?? buildTeamPlan(hand, [], context);
     const opponents = context.players.filter(player => player.relation === 'opponent' && player.finishRank === null);
-    if (opponents.some(player => player.cardCount === play.cards.length)) score -= 350;
+    const nextSeat = (context.selfSeatIndex + 1) % 4;
+    // An opponent whose count equals the lead length walks out by beating it.
+    // The adjacent seat answers before any teammate can intervene, so that
+    // window is priced like a reported-shape exposure.
+    for (const opponent of opponents) {
+      if (opponent.cardCount !== play.cards.length) continue;
+      score -= opponent.seatIndex === nextSeat ? 700 : 350;
+    }
 
     // Shape the lead for a reported partner, not merely for an exact whole-hand
     // match. Lower leads remain preferable through the generic rank cost.
     if (plan.goal === 'feed_partner' && play.type === plan.feedType) score += 520 * stake;
-    const nextSeat = (context.selfSeatIndex + 1) % 4;
     for (const opponent of opponents) {
       const exposesReportedShape = opponent.cardCount === 1 && play.type === PatternType.Single
         || opponent.cardCount === 2 && play.type === PatternType.Pair;
@@ -1499,8 +1505,12 @@ export function finalizeAiDecision(
     const base = analysis.candidates[baseKey];
     const first = analysis.teamLeadForecast[baseKey];
     const price = controlResourceCost(selected, hand, level);
+    // A publicly unbeatable lead no longer opts out of this comparison: with
+    // multi-shape certification that would block feeding a reported partner
+    // from an unbeatable group, and the metric guards below (winRate /
+    // doubleWinRate / meanReward all non-worse) already protect the control.
     if (base?.remainingTurns.exact && base.simulation && first?.allDeals && base.simulation.samples === first.samples
-      && !base.endgameRoute?.controlProven && !publicControlEvidence(selected, hand, level, context)?.unbeatable) {
+      && !base.endgameRoute?.controlProven) {
       let bestGain = 0;
       for (const alternative of candidates) {
         const key = analysisKey(alternative);
