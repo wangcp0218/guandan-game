@@ -944,3 +944,56 @@ test('leading into an adjacent opponent who can dump their whole hand is priced 
   const distant = scorePlay(straight, hand, Rank.Two, true, ctxFor(12, 5));
   assert.equal(adjacent - distant, -350);
 });
+
+test('leading a shape an opponent has shown they cannot answer scores higher', () => {
+  const hand = cards([
+    [Suit.Spade, Rank.Three], [Suit.Heart, Rank.Three],
+    [Suit.Spade, Rank.Five], [Suit.Heart, Rank.Five],
+    [Suit.Spade, Rank.Nine], [Suit.Heart, Rank.Nine],
+    [Suit.Spade, Rank.Ace],
+  ]);
+  const pair = generateLegalPlays(hand, Rank.Two).find(p => p.type === PatternType.Pair && p.rank === Rank.Three)!;
+  const players = [
+    { seatIndex: 0, cardCount: 7, finishRank: null, relation: 'self' as const },
+    { seatIndex: 1, cardCount: 18, finishRank: null, relation: 'opponent' as const },
+    { seatIndex: 2, cardCount: 18, finishRank: null, relation: 'partner' as const },
+    { seatIndex: 3, cardCount: 18, finishRank: null, relation: 'opponent' as const },
+  ];
+  const base = fourPlayerContext({ players });
+  // The far opponent passed on a low pair in an earlier trick.
+  const informed = fourPlayerContext({
+    players,
+    actionHistory: [
+      { seatIndex: 1, action: 'play', pattern: { type: PatternType.Pair, rank: 4, length: 2, cards: [] } },
+      { seatIndex: 3, action: 'pass' },
+      { seatIndex: 2, action: 'play', pattern: { type: PatternType.Single, rank: 7, length: 1, cards: [] } },
+    ],
+  } as any);
+  const plain = scorePlay(pair, hand, Rank.Two, true, base);
+  const pressed = scorePlay(pair, hand, Rank.Two, true, informed);
+  assert.equal(pressed - plain, 130, 'the uncomfortable-shape lead bonus');
+});
+
+test('passing to a partner who has shown they lack the shape loses the feed bonus', () => {
+  const hand = cards([[Suit.Spade, Rank.Three], [Suit.Heart, Rank.Five], [Suit.Club, Rank.Nine]]);
+  const last = { type: PatternType.Pair, rank: 4, length: 2, cards: [] as Card[] };
+  const players = [
+    { seatIndex: 0, cardCount: 3, finishRank: null, relation: 'self' as const },
+    { seatIndex: 1, cardCount: 12, finishRank: null, relation: 'opponent' as const },
+    { seatIndex: 2, cardCount: 4, finishRank: null, relation: 'partner' as const },
+    { seatIndex: 3, cardCount: 12, finishRank: null, relation: 'opponent' as const },
+  ];
+  const base = fourPlayerContext({ lastPlayPlayerIndex: 1, players });
+  // The partner passed on a low pair in an earlier trick: they cannot take it.
+  const informed = fourPlayerContext({
+    lastPlayPlayerIndex: 1, players,
+    actionHistory: [
+      { seatIndex: 3, action: 'play', pattern: { type: PatternType.Pair, rank: 5, length: 2, cards: [] } },
+      { seatIndex: 2, action: 'pass' },
+      { seatIndex: 1, action: 'play', pattern: last },
+    ],
+  } as any);
+  const willing = scorePass(hand, last as CardPattern, Rank.Two, base);
+  const lacking = scorePass(hand, last as CardPattern, Rank.Two, informed);
+  assert.equal(willing - lacking, 90, 'the partner feed bonus is gated by shape memory');
+});

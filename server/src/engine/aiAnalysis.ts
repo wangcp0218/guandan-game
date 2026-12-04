@@ -11,15 +11,88 @@ export type ChoosePlay = (
 
 /** The unchanged trick after our PASS: who can still respond, or who gets
  * the next lead (including catch-wind after a finished leader). */
+/** Per-seat public pattern memory: what each seat has played, and the lowest
+ * on-table rank they ever passed on per shape. Cards only ever leave a
+ * Guandan hand, so passing on a low pattern is lasting evidence the seat
+ * lacks (or is hoarding) that shape. */
+export interface SeatLedger {
+  seatIndex: number;
+  /** Highest rank shown per played pattern type (raw rank). */
+  playedMax: Map<PatternType, Rank>;
+  /** Lowest on-table rank this seat ever passed on, per pattern type. */
+  passedMin: Map<PatternType, Rank>;
+}
+
+export interface SeatLedgers {
+  bySeat: Map<number, SeatLedger>;
+  /** Seats that already passed on the current trick. A pass within a trick is
+   * final in Guandan: these seats cannot answer again. */
+  currentTrickPasses: Set<number>;
+}
+
+const seatLedgerCache = new WeakMap<AiDecisionContext, SeatLedgers>();
+
+export function buildSeatLedgers(context: AiDecisionContext): SeatLedgers {
+  const cached = seatLedgerCache.get(context);
+  if (cached) return cached;
+  const bySeat = new Map<number, SeatLedger>();
+  const currentTrickPasses = new Set<number>();
+  const ledgerOf = (seatIndex: number) => {
+    let ledger = bySeat.get(seatIndex);
+    if (!ledger) {
+      ledger = { seatIndex, playedMax: new Map(), passedMin: new Map() };
+      bySeat.set(seatIndex, ledger);
+    }
+    return ledger;
+  };
+  let onTable: CardPattern | null = null;
+  for (const action of context.actionHistory || context.recentActions || []) {
+    if (action.action === 'play' && action.pattern) {
+      const ledger = ledgerOf(action.seatIndex);
+      const shown = ledger.playedMax.get(action.pattern.type);
+      if (shown === undefined || action.pattern.rank > shown) {
+        ledger.playedMax.set(action.pattern.type, action.pattern.rank);
+      }
+      onTable = action.pattern;
+      currentTrickPasses.clear();
+    } else if (action.action === 'pass') {
+      currentTrickPasses.add(action.seatIndex);
+      if (onTable) {
+        const ledger = ledgerOf(action.seatIndex);
+        const passed = ledger.passedMin.get(onTable.type);
+        if (passed === undefined || onTable.rank < passed) {
+          ledger.passedMin.set(onTable.type, onTable.rank);
+        }
+      }
+    }
+  }
+  const ledgers = { bySeat, currentTrickPasses };
+  seatLedgerCache.set(context, ledgers);
+  return ledgers;
+}
+
+/** A seat that passed on a below-Queen pattern of this shape has shown it
+ * cannot (or hoards too hard to) answer that shape. Singles are excluded:
+ * everyone passes low singles to keep controls, so they carry no signal. */
+export function seatLacksShape(ledger: SeatLedger | undefined, type: PatternType, level: number): boolean {
+  if (!ledger || type === PatternType.Single) return false;
+  const minPassed = ledger.passedMin.get(type);
+  return minPassed !== undefined && effectiveRank(minPassed, level) < effectiveRank(Rank.Queen, level);
+}
+
 export function passPosition(context: AiDecisionContext, last?: CardPattern | null) {
   const active = context.players.filter(player => player.finishRank === null);
   const leader = context.players.find(player => player.seatIndex === context.lastPlayPlayerIndex);
   const needed = active.length - (leader?.finishRank === null ? 1 : 0);
   const remaining = Math.max(0, needed - (context.passCount || 0) - 1);
+  // A pass within a trick is final: seats that already passed cannot answer
+  // again, so they are not responders.
+  const passedSeats = buildSeatLedgers(context).currentTrickPasses;
   const responders: number[] = [];
   for (let step = 1; step <= 4 && responders.length < remaining; step++) {
     const seat = (context.selfSeatIndex + step) % 4;
     if (seat !== context.selfSeatIndex && seat !== leader?.seatIndex
+      && !passedSeats.has(seat)
       && active.some(player => player.seatIndex === seat)) responders.push(seat);
   }
   let nextLead = leader?.seatIndex;
