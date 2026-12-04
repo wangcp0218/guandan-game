@@ -9,7 +9,14 @@ import { fetchAvailableAiModels, normalizeAiSelection } from '../engine/llmAi';
 import { runCoachAnalysis } from '../engine/aiCoach';
 import { GamePhase, type AiDifficulty, type AiProvider } from '../../../shared/types';
 
-const JWT_SECRET = 'oowsp-game-server-secret-2024';
+const JWT_SECRET = process.env.JWT_SECRET || 'oowsp-game-server-secret-2024';
+
+/** Basic shape/length validation for client-supplied credentials and room
+ * names: keeps oversized or malformed payloads out of the store and the
+ * room list. */
+function validName(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= max;
+}
 const roomManager = new RoomManager();
 
 // Keep a room alive for a while after every human drops, so a brief network
@@ -60,12 +67,16 @@ export function setupSocketHandlers(io: Server) {
 
     socket.on('login', async (data: { username: string; password: string }) => {
       try {
+        if (!validName(data?.username, 32) || typeof data?.password !== 'string' || !data.password) {
+          socket.emit('login_error', { message: '用户名或密码格式不正确' });
+          return;
+        }
         const user = findUserByUsername(data.username);
         if (!user) {
           socket.emit('login_error', { message: '用户不存在' });
           return;
         }
-        const valid = bcrypt.compareSync(data.password, user.password_hash);
+        const valid = await bcrypt.compare(data.password, user.password_hash);
         if (!valid) {
           socket.emit('login_error', { message: '密码错误' });
           return;
@@ -81,12 +92,17 @@ export function setupSocketHandlers(io: Server) {
 
     socket.on('register', async (data: { username: string; password: string }) => {
       try {
+        if (!validName(data?.username, 32) || typeof data?.password !== 'string'
+          || data.password.length < 1 || data.password.length > 72) {
+          socket.emit('register_error', { message: '用户名或密码格式不正确' });
+          return;
+        }
         const existing = findUserByUsername(data.username);
         if (existing) {
           socket.emit('register_error', { message: '用户名已存在' });
           return;
         }
-        const hash = bcrypt.hashSync(data.password, 10);
+        const hash = await bcrypt.hash(data.password, 10);
         const id = createUser(data.username, hash);
         const token = jwt.sign({ userId: id, username: data.username }, JWT_SECRET, { expiresIn: '24h' });
         socket.userId = id;
@@ -100,9 +116,15 @@ export function setupSocketHandlers(io: Server) {
     socket.on('auth_token', (data: { token: string }) => {
       try {
         const decoded: any = jwt.verify(data.token, JWT_SECRET);
-        socket.userId = decoded.userId;
-        socket.username = decoded.username;
+        // Validate the user still exists BEFORE authenticating the socket:
+        // a stale token for a deleted user must not leave a live userId.
         const user = findUserById(decoded.userId);
+        if (!user) {
+          socket.emit('auth_error', { message: 'Token无效' });
+          return;
+        }
+        socket.userId = user.id;
+        socket.username = user.username;
         socket.emit('auth_success', { userId: user.id, username: user.username, level: user.level });
       } catch (e) {
         socket.emit('auth_error', { message: 'Token无效' });
@@ -139,6 +161,10 @@ export function setupSocketHandlers(io: Server) {
         socket.emit('error', { message: '请先登录' });
         return;
       }
+      if (!validName(data?.name, 40)) {
+        socket.emit('error', { message: '房间名称格式不正确' });
+        return;
+      }
       const aiModelSelection = normalizeAiSelection(data.aiProvider, data.aiModel);
       // Pure-local difficulty tiers are the default. LLM decisions are opt-in.
       const aiUseLLM = data.aiUseLLM === true;
@@ -155,7 +181,8 @@ export function setupSocketHandlers(io: Server) {
       const bounded = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 10000 ? value : 0;
       room.competition = { maxRounds: bounded(data.maxRounds), maxMinutes: bounded(data.maxMinutes), tripleDoublePenalty: data.tripleDoublePenalty === true };
       socket.emit('room_created', room.toRoomInfo());
-      socket.emit('room_list', roomManager.getRoomList());
+      // Everyone in the lobby sees the new room immediately, not just its creator.
+      io.emit('room_list', roomManager.getRoomList());
     });
 
     socket.on('join_room', (data: { roomId: string; password?: string }) => {
