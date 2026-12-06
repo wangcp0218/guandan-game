@@ -30,6 +30,8 @@
 | `partnerCount` | 队友剩牌数（已出完为 `null`）——判断是否该喂牌/配合 |
 | `nextCount` | 下家剩牌数（已出完为 0）——报牌防守（`reported_defence`）针对的就是这个位置 |
 | `level` | 当局级牌等级——`rank=level` 的牌是级牌（大于 A 小于王），如 level=3 时 `pair:3` 是级牌对 |
+| `handRanks` | 决策时该 AI **自己手牌**的 rank:count 摘要（如 `3:2,5:3,K:1`；J/Q/K/A/SJ/BJ=11~16）——验证"是否有更便宜的响应"的依据 |
+| `handWilds` | 手牌中红桃级牌（逢人配/百搭）张数 |
 | `elapsedMs` | 该手决策耗时（ms） |
 
 > 以上上下文字段均为公开信息（牌数可从出牌历史推得），不含任何隐藏手牌。

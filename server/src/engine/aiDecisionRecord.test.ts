@@ -39,6 +39,9 @@ test('aiPlay records decision-time handSize and public context fields', async ()
     // Free lead: no leader to record; the deal's level is captured.
     assert.equal(record.leadCount, null);
     assert.ok(typeof record.level === 'number' && record.level >= 2 && record.level <= 15, `level was ${record.level}`);
+    // The acting AI's own hand summary is recorded for coach verification.
+    assert.equal(record.handRanks, '5:2');
+    assert.equal(record.handWilds, 0);
   } finally { room.clearPlayers(); }
 });
 
