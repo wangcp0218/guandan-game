@@ -1072,7 +1072,8 @@ export class GameRoom {
     seatIndex: number, round: number, pattern: CardPattern | null,
     trace: AiDecisionTrace | undefined, handSize: number, elapsedMs: number,
     decisionContext?: { free: boolean; lastPattern: string | null; oppMin: number | null;
-      partnerCount: number | null; nextCount: number | null; leadCount: number | null; level: number },
+      partnerCount: number | null; nextCount: number | null; leadCount: number | null; level: number;
+      handRanks: string; handWilds: number },
   ) {
     const action = pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS';
     const adj = trace?.adjustmentTrace;
@@ -1106,6 +1107,11 @@ export class GameRoom {
       nextCount: decisionContext?.nextCount ?? null,
       leadCount: decisionContext?.leadCount ?? null,
       level: decisionContext?.level ?? null,
+      // The acting AI's own hand at decision time (rank:count summary, plus
+      // the count of heart-level wildcards) — public to the coach, private
+      // to nobody: it is the engine's own hand.
+      handRanks: decisionContext?.handRanks ?? null,
+      handWilds: decisionContext?.handWilds ?? null,
       elapsedMs: Math.round(elapsedMs),
     });
   }
@@ -1168,8 +1174,18 @@ export class GameRoom {
 
       // Snapshot the hand size before playCards/handlePass mutate the live
       // hand reference: the log must carry the decision-time count, not the
-      // post-play remainder.
+      // post-play remainder. The rank summary serves the same purpose: the
+      // coach cannot see the hand, so "should have played a cheaper card"
+      // claims stay unverifiable without it.
       const handSizeAtDecision = hand.length;
+      const rankCounts = new Map<number, number>();
+      for (const card of hand) rankCounts.set(card.rank, (rankCounts.get(card.rank) || 0) + 1);
+      const handRanks = [...rankCounts.entries()].sort((a, b) => a[0] - b[0])
+        .map(([rank, count]) => `${rank === Rank.Jack ? 'J' : rank === Rank.Queen ? 'Q'
+          : rank === Rank.King ? 'K' : rank === Rank.Ace ? 'A'
+          : rank === Rank.SmallJoker ? 'SJ' : rank === Rank.BigJoker ? 'BJ' : rank}:${count}`)
+        .join(',');
+      const handWilds = hand.filter(card => card.rank === this.state!.currentLevel && card.suit === Suit.Heart).length;
       // Compact public context for the decision log: lead vs response, the
       // trick being answered, and the live public counts of the smallest
       // opponent threat, the partner and the next seat. Public info only.
@@ -1192,6 +1208,8 @@ export class GameRoom {
           ? context.players.find(p => p.seatIndex === this.state!.lastPlayPlayerIndex)?.cardCount ?? null
           : null,
         level: this.state.currentLevel,
+        handRanks,
+        handWilds,
       };
 
       executed = pattern
