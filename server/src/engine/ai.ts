@@ -1204,7 +1204,11 @@ export function enforceTeamStrategy(
     && !context.players.some(player => player.finishRank === null
       && ((player.relation === 'opponent' && player.cardCount <= 5)
         || (player.relation === 'partner' && player.cardCount <= 2)))
-    && (opponentControlStreak(context) < 2 || (leader?.relation === 'opponent' && leader.cardCount > 10
+    // A finished leader's pattern (catch-wind) is pure tempo purchase: the
+    // streak exception used to skip this guard for it, because the OR branch
+    // demands a LIVE leader with >10 cards — a finished one has 0.
+    && (opponentControlStreak(context) < 2 || leader?.finishRank !== null
+      || (leader?.relation === 'opponent' && leader.cardCount > 10
       && !isBombPattern(proposed) && analysis.candidates[analysisKey(proposed)]?.remainingTurns.turns >= 4))
     && !materiallyBetterSimulation(proposed, null, analysis)) {
     if (isBombPattern(proposed) && continuation?.exact && continuation.extraTurns >= 2) {
@@ -1558,7 +1562,18 @@ export function finalizeAiDecision(
   const baseline = resultOf(selected);
   const alternatives: Array<CardPattern | null> = [...candidates];
   if (!free) alternatives.push(null);
+  // A feed to a reported partner (1-2 cards) must keep its shape: a rollout
+  // average must not trade the partner's exit chance for a longer group
+  // (production data: single:6 to a 1-card partner overridden into a
+  // consecutive pair by paired_outcome). Same-shape improvements — a smaller
+  // feed single — stay allowed.
+  const partnerState = context?.players.find(p => p.relation === 'partner');
+  const feedShape = partnerState && partnerState.finishRank === null && partnerState.cardCount <= 2
+    ? partnerState.cardCount === 1 ? PatternType.Single : PatternType.Pair
+    : undefined;
+  const feedingReportedPartner = free && feedShape !== undefined && selected?.type === feedShape;
   for (const alternative of alternatives) {
+    if (feedingReportedPartner && alternative && alternative.type !== feedShape) continue;
     if (!reliablyBetterSimulation(resultOf(alternative), baseline)) continue;
     const guarded = guard(alternative);
     const result = resultOf(guarded);
@@ -1839,6 +1854,16 @@ export async function findSmartPlay(
       }
     }
     if (key(best) !== key(accepted)) {
+      // Bomb economy: a local two-trick tempo gain must not sell a bomb while
+      // the leader is far from finishing and no opponent is close (production
+      // data showed five PASS→bomb upgrades at leadCount 11-23 / oppMin 9-14;
+      // the genuine endgame saves at oppMin=1 still pass this gate).
+      const liveOpponents = context?.players.filter(p => p.relation === 'opponent' && p.finishRank === null) ?? [];
+      const oppMinNow = liveOpponents.length ? Math.min(...liveOpponents.map(p => p.cardCount)) : Infinity;
+      const leaderState = context?.players.find(p => p.seatIndex === context.lastPlayPlayerIndex);
+      const leaderCountNow = leaderState && leaderState.finishRank === null ? leaderState.cardCount : 0;
+      if (best && accepted && isBombPattern(best) && !isBombPattern(accepted)
+        && leaderCountNow > 10 && oppMinNow > 8) return accepted;
       const rule = gain >= 0.5 ? 'two_tricks' : 'two_trick_position';
       corrections = [...corrections, { rule, priority: AI_POLICY_PRIORITY[rule],
         from: policyAction(accepted), to: policyAction(best) }];
