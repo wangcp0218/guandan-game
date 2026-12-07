@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Card, CardPattern, PatternType, Rank, Suit } from '../../../shared/types';
 import {
   compressCandidatesForModel, enforceTeamStrategy, findBestPlay, generateLegalPlays, limitModelCandidates, passPosition,
-  isForcedAiDecision, opponentControlStreak, reliablyBetterSimulation, roundStake, scorePass, scorePlay,
+  isForcedAiDecision, finalizeAiDecision, opponentControlStreak, reliablyBetterSimulation, roundStake, scorePass, scorePlay,
   shouldUseLlmForDecision, remainingStructureScores,
 } from './ai';
 import { declarePatterns, identifyPattern, validWildSubstitutions } from './patterns';
@@ -1034,4 +1034,53 @@ test('a partner lead the forecast shows losing is contested, not politely passed
   // When the partner's lead holds (teamAhead 0.9), politeness stands.
   const polite = enforceTeamStrategy(king, plays, hand, last, false, Rank.Two, ctx, analysisOf(0.9, 0.75));
   assert.equal(polite, null, 'a holding partner lead is left alone');
+});
+
+test('paired_outcome must not trade a reported-partner feed for a longer group', () => {
+  const hand = cards([
+    [Suit.Spade, Rank.Six],
+    [Suit.Spade, Rank.Seven], [Suit.Heart, Rank.Seven],
+    [Suit.Spade, Rank.Eight], [Suit.Heart, Rank.Eight],
+    [Suit.Spade, Rank.Nine], [Suit.Heart, Rank.Nine],
+  ]);
+  const plays = generateLegalPlays(hand, Rank.Two);
+  const feed = plays.find(p => p.type === PatternType.Single && p.cards[0].rank === Rank.Six)!;
+  const ladder = plays.find(p => p.type === PatternType.ConsecutivePair)!;
+  const ctx = fourPlayerContext({
+    players: [
+      { seatIndex: 0, cardCount: hand.length, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: 14, finishRank: null, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 1, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: 14, finishRank: null, relation: 'opponent' },
+    ],
+  });
+  const simulation = (meanReward: number) => ({ samples: 16, winRate: 0.5, doubleWinRate: 0.2, meanReward });
+  const candidateEntries: Record<string, any> = {};
+  for (const play of plays) {
+    candidateEntries[analysisKey(play)] = {
+      remainingTurns: { turns: 4, exact: true }, simulation: simulation(-0.1),
+    };
+  }
+  candidateEntries[analysisKey(feed)].simulation = simulation(0);
+  candidateEntries[analysisKey(ladder)].simulation = simulation(0.6);
+  const analysis = {
+    handTurns: { turns: 4, exact: true },
+    candidates: candidateEntries,
+    simulation: { status: 'all_deals_policy_rollout', samples: 16, elapsedMs: 1 },
+  } as any;
+  // The rollout claims the consecutive pair is better; the reported partner
+  // (1 card) can never answer a six-card group, so the feed shape must win.
+  const result = finalizeAiDecision(feed, plays, hand, null, true, Rank.Two, ctx, analysis);
+  assert.equal(result?.type, PatternType.Single, `the feed must keep its shape, got ${result?.type}`);
+  // Without a reported partner the same rollout preference applies freely.
+  const distant = fourPlayerContext({
+    players: [
+      { seatIndex: 0, cardCount: hand.length, finishRank: null, relation: 'self' },
+      { seatIndex: 1, cardCount: 14, finishRank: null, relation: 'opponent' },
+      { seatIndex: 2, cardCount: 12, finishRank: null, relation: 'partner' },
+      { seatIndex: 3, cardCount: 14, finishRank: null, relation: 'opponent' },
+    ],
+  });
+  const free = finalizeAiDecision(feed, plays, hand, null, true, Rank.Two, distant, analysis);
+  assert.equal(free?.type, PatternType.ConsecutivePair, 'no reported partner: the rollout preference stands');
 });
