@@ -12,6 +12,7 @@ REMOTE_ARCHIVE="${REMOTE_ARCHIVE:-/home/fes/oowsp-src.tar.gz}"
 SERVICE_NAME="${SERVICE_NAME:-oowsp}"
 SSH_KEY_PATH="${SSH_KEY_PATH:-}"
 SUDO_PASSWORD="${SUDO_PASSWORD:-}"
+CODEUP_REMOTE="${CODEUP_REMOTE:-codeup}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -32,6 +33,34 @@ git -C "$PROJECT_DIR" diff --check
 if [[ -n "$(git -C "$PROJECT_DIR" status --porcelain)" ]]; then
   echo "Working tree is not clean. Commit or stash changes before deployment." >&2
   exit 1
+fi
+
+echo "=== Syncing Codeup mirror ==="
+# Standard release flow: GitHub PR -> merge -> sync Codeup -> deploy. The mirror
+# must carry exactly the commit being deployed, so this step fails the deploy
+# rather than letting the two repositories drift.
+CURRENT_BRANCH="$(git -C "$PROJECT_DIR" branch --show-current)"
+if [[ -z "$CURRENT_BRANCH" ]]; then
+  echo "Detached HEAD: skipping Codeup sync (non-standard deploy)." >&2
+elif ! git -C "$PROJECT_DIR" remote | grep -qx "$CODEUP_REMOTE"; then
+  echo "Remote '$CODEUP_REMOTE' is not configured." >&2
+  echo "Run: git remote add $CODEUP_REMOTE git@codeup.aliyun.com:fueternal/fes_guandan.git" >&2
+  exit 1
+else
+  if [[ "$CURRENT_BRANCH" == "main" ]]; then
+    git -C "$PROJECT_DIR" fetch origin main
+    if [[ "$(git -C "$PROJECT_DIR" rev-parse HEAD)" != "$(git -C "$PROJECT_DIR" rev-parse origin/main)" ]]; then
+      echo "HEAD is not origin/main. Merge the PR and pull before deploying." >&2
+      exit 1
+    fi
+  fi
+  git -C "$PROJECT_DIR" push "$CODEUP_REMOTE" "HEAD:refs/heads/$CURRENT_BRANCH"
+  CODEUP_HEAD="$(git -C "$PROJECT_DIR" ls-remote "$CODEUP_REMOTE" "refs/heads/$CURRENT_BRANCH" | cut -f1)"
+  if [[ "$CODEUP_HEAD" != "$(git -C "$PROJECT_DIR" rev-parse HEAD)" ]]; then
+    echo "Codeup $CURRENT_BRANCH ($CODEUP_HEAD) does not match HEAD after push." >&2
+    exit 1
+  fi
+  echo "codeup/$CURRENT_BRANCH synced to $(git -C "$PROJECT_DIR" rev-parse --short=6 HEAD)"
 fi
 
 echo "=== Recording build version ==="

@@ -75,6 +75,12 @@ Partner = opposite seat, always `(mySeat+2)%4`.
 
 ## Deployment
 
+Standard release flow: **GitHub PR → merge → 同步 Codeup → deploy**. `deploy/deploy.sh` enforces
+the sync automatically: after the clean-tree preflight it pushes HEAD to the `codeup` remote
+(on main it first verifies HEAD == origin/main, i.e. the PR is merged and pulled), then fails
+the deploy if the mirror does not carry the exact commit being deployed. Manual sync, if ever
+needed: `git push codeup main`.
+
 Target server: `fes@192.168.150.34`, password `Fes.123$`.
 
 **Do NOT cross-compile locally** (local arm64, server x86_64). Transfer source, build on server:
