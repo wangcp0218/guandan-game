@@ -63,11 +63,31 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 /** Prefer decisions where the model was corrected or diverged from local, then
  * non-forced decisions; keep up to `limit`, preferring the most recent. */
 export function selectKeyDecisions(decisions: any[], limit: number): any[] {
-  const isKey = (d: any) => d && (d.adjustedFromInitial === true
+  // Early logs recorded adjusted picks with the internal lookup key
+  // (`type:rank:cardIds`, e.g. single:13:37 or pair:9:74,100) instead of the
+  // documented `type:rank:cards.length`. Those card ids look like scores to
+  // the model (it reported them as "score anomalies"), so malformed legacy
+  // records never reach the prompt.
+  const pickShapeOk = (value: unknown): boolean => {
+    if (value == null || value === 'PASS') return true;
+    if (typeof value !== 'string') return false;
+    if (value.includes(',')) return false;
+    const m = value.match(/^([a-z_]+):(\d+):(\d+)$/);
+    if (!m) return false;
+    const [, type, , count] = m;
+    const expected: Record<string, number> = { single: 1, pair: 2, triple: 3, bomb4: 4, bomb5: 5, bomb6: 6 };
+    if (expected[type] !== undefined) return Number(count) === expected[type];
+    return Number(count) > 0 && Number(count) <= 27;
+  };
+  const wellFormed = (d: any) => d
+    && pickShapeOk(d.initialPick) && pickShapeOk(d.afterGuards)
+    && pickShapeOk(d.afterTwoTricks) && pickShapeOk(d.finalPick);
+  const usable = decisions.filter(wellFormed);
+  const isKey = (d: any) => (d.adjustedFromInitial === true
     || (Array.isArray(d.appliedRules) && d.appliedRules.length > 0)
     || (d.initialPick && d.finalPick && d.initialPick !== d.finalPick));
-  const key = decisions.filter(isKey);
-  const rest = decisions.filter(d => !isKey(d) && d && d.decisionPath !== 'forced');
+  const key = usable.filter(isKey);
+  const rest = usable.filter(d => !isKey(d) && d.decisionPath !== 'forced');
   const keepKey = key.slice(-limit);
   const need = limit - keepKey.length;
   const keepRest = need > 0 ? rest.slice(-need) : [];

@@ -185,3 +185,19 @@ test('sendCoachRequest surfaces the upstream error body on unrelated 400s', asyn
   assert.match(r.error || '', /Prompt length exceeds/);
   assert.match(r.error || '', /HTTP 400/);
 });
+
+test('selectKeyDecisions drops legacy card-id records from the prompt payload', () => {
+  const decisions = [
+    // Legacy lookup-key format: card ids where counts belong (comma list and
+    // oversized third segment). The coach read these as score anomalies.
+    { seat: 0, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'pair:9:74,100', afterGuards: 'pair:5:70,83', finalPick: 'pair:5:70,83' },
+    { seat: 1, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'single:2:54', afterGuards: 'single:12:23', finalPick: 'single:12:23' },
+    // Current documented format: type:rank:cards.length.
+    { seat: 2, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'PASS', afterGuards: 'single:4:1', finalPick: 'single:4:1' },
+    { seat: 3, decisionPath: 'analysis', initialPick: 'single:5:1', finalPick: 'single:5:1' },
+  ];
+  const picked = selectKeyDecisions(decisions, 4);
+  assert.equal(picked.length, 2, 'only the well-formed records survive');
+  assert.ok(picked.every((d: any) => !String(d.finalPick).includes(',')));
+  assert.ok(picked.some((d: any) => d.afterGuards === 'single:4:1'));
+});
