@@ -51,6 +51,13 @@ test('buildCoachPrompt embeds counts and the required JSON schema', () => {
   assert.match(system, /oppMin/);
   assert.match(system, /lastPattern/);
   assert.match(system, /ordinary_contest/);
+  // The pick-string format must be documented: the coach once read card ids
+  // in the third segment (single:2:67) as "score anomalies" because no format
+  // spec existed. And the rules legend must cover two-trick refinement, which
+  // fires 27+ times per production log.
+  assert.match(system, /牌型:点数:张数/);
+  assert.match(system, /two_tricks/);
+  assert.match(system, /ready_exit/);
   assert.match(user, /难度分布/);
 });
 
