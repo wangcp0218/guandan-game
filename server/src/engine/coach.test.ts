@@ -208,3 +208,73 @@ test('selectKeyDecisions drops legacy card-id records from the prompt payload', 
   assert.ok(picked.every((d: any) => !String(d.finalPick).includes(',')));
   assert.ok(picked.some((d: any) => d.afterGuards === 'single:4:1'));
 });
+
+test('selectKeyDecisions keeps bomb decisions — the type name ends in digits', () => {
+  const decisions = [
+    // The first regex draft ([a-z_]+) rejected bomb4/bomb5/bomb6 outright,
+    // dropping every bomb decision while the prompt asked about bomb timing.
+    { seat: 0, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'PASS', afterGuards: 'bomb4:6:4', finalPick: 'bomb4:6:4' },
+    { seat: 1, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'pair:8:2', afterGuards: 'bomb5:3:5', finalPick: 'bomb5:3:5' },
+    { seat: 2, decisionPath: 'analysis', initialPick: 'flush_straight:11:5', finalPick: 'flush_straight:11:5' },
+    // Legacy card-id bombs stay excluded (comma list / wrong count).
+    { seat: 3, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'PASS', afterGuards: 'bomb4:6:4,15,82,95', finalPick: 'bomb4:6:4,15,82,95' },
+  ];
+  const picked = selectKeyDecisions(decisions, 4);
+  assert.equal(picked.length, 3, 'the three well-formed bomb records survive');
+  assert.ok(picked.some((d: any) => d.finalPick === 'bomb4:6:4'));
+  assert.ok(picked.some((d: any) => d.finalPick === 'bomb5:3:5'));
+  assert.ok(!picked.some((d: any) => String(d.finalPick).includes(',')));
+});
+
+test('buildCoachPrompt carries the linkage keys and the evidence standards', () => {
+  const { system, user } = buildCoachPrompt(
+    [{ room_id: 'r-1', round_number: 3, ai_difficulty: 'high', composition: 'human-ai', winner_team: 0, final_level: 5 }],
+    [{ roomId: 'r-1', round: 3, actionIndex: 12, seat: 0, action: 'single:5:1', difficulty: 'high', adjustedFromInitial: false }],
+  );
+  // Linkage: the model must be able to tie a decision to its game record.
+  assert.match(system, /room_id\+round_number/);
+  assert.match(system, /roomId\/round\/actionIndex/);
+  assert.match(user, /"room_id":"r-1"/);
+  assert.match(user, /"roomId":"r-1","round":3,"actionIndex":12/);
+  // Evidence standards: no absolute "forced" verdicts from handRanks alone,
+  // and the model may return an empty issue list when evidence is thin.
+  assert.match(system, /不能仅凭handRanks断言/);
+  assert.match(system, /允许issues为空/);
+  assert.match(system, /modelProposal/);
+});
+
+test('selectKeyDecisions reserves slots for unadjusted decisions', () => {
+  // Filling the whole budget with adjusted picks hid the opposite failure
+  // mode: plays where a guard should have fired but did not, so the naive
+  // initial pick stood. ~30% of the budget now goes to unadjusted decisions.
+  const adjusted = Array.from({ length: 10 }, (_, i) => ({
+    seat: i, decisionPath: 'analysis', adjustedFromInitial: true,
+    initialPick: 'PASS', afterGuards: 'single:5:1', finalPick: 'single:5:1',
+  }));
+  const unadjusted = Array.from({ length: 5 }, (_, i) => ({
+    seat: 100 + i, decisionPath: 'analysis', adjustedFromInitial: false,
+    initialPick: 'single:5:1', finalPick: 'single:5:1',
+  }));
+  const picked = selectKeyDecisions([...adjusted, ...unadjusted], 10);
+  const unadjustedPicked = picked.filter((d: any) => d.seat >= 100);
+  assert.equal(unadjustedPicked.length, 3, '30% of the budget goes to unadjusted decisions');
+  assert.equal(picked.length, 10, 'the budget stays full');
+});
+
+test('buildCoachPrompt documents the pipeline stages, seat teams and suit blindness', () => {
+  const { system } = buildCoachPrompt([], []);
+  // Seat→team mapping lets the model tie a decision's seat to winner_team.
+  assert.match(system, /seat 0\/2 属 0 队、seat 1\/3 属 1 队/);
+  // The four-stage pipeline: suggestions must localize the failing stage.
+  assert.match(system, /初选本身不合理/);
+  assert.match(system, /护栏改坏或该拦未拦/);
+  assert.match(system, /两墩精修副作用/);
+  // handRanks has no suits: no flush/straight assertions from rank counts.
+  assert.match(system, /handRanks不含花色/);
+  assert.match(system, /同花顺介于五炸与六炸之间/);
+  // handWilds is a subset of handRanks' level-rank count.
+  assert.match(system, /勿重复计算/);
+  // The full rules legend includes the remaining AI_POLICY_PRIORITY entries.
+  assert.match(system, /finish=收官优先/);
+  assert.match(system, /team_baseline=团队路线基线/);
+});

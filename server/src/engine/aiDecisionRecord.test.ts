@@ -81,3 +81,47 @@ test('aiPlay records response context when following a trick', async () => {
     assert.ok(typeof record.level === 'number');
   } finally { room.clearPlayers(); }
 });
+
+/** The settlement-triggering play must be in the decision buffer BEFORE the
+ * round-end flush: playCards → endRound → persistRoundOutcome appends and
+ * clears the buffer synchronously, so recording afterwards dropped the
+ * round's final decision — the exact move most worth reviewing. */
+test('the settlement-triggering decision is recorded before the round flush', async () => {
+  const room = new GameRoom('收官落盘', 'p0');
+  for (let i = 0; i < 4; i++) room.addPlayer(`p${i}`, `玩家${i}`, 2, { emit() {} });
+  room.startGame();
+  const previous = process.env.OOWSP_DISABLE_PERSISTENCE;
+  process.env.OOWSP_DISABLE_PERSISTENCE = '1';
+  let bufferAtFlush: number | null = null;
+  let lastAtFlush: Record<string, unknown> | null = null;
+  const proto = Object.getPrototypeOf(room) as unknown as Record<string, unknown>;
+  const original = proto.persistRoundOutcome as (...args: unknown[]) => void;
+  (proto as { persistRoundOutcome: unknown }).persistRoundOutcome = function (this: unknown, ...args: unknown[]) {
+    const buffer = (this as unknown as { roundAiDecisions: Record<string, unknown>[] }).roundAiDecisions;
+    bufferAtFlush = buffer.length;
+    lastAtFlush = buffer[buffer.length - 1] ?? null;
+    original.apply(this, args);
+  };
+  try {
+    const deck = createDeck();
+    // p1 holds one card; two players are already ranked, so p1's play is the
+    // third finish and triggers endRound inside playCards.
+    room.hands.set('p1', [deck.find(c => c.rank === 5 && c.suit === Suit.Spade)!]);
+    (room as unknown as { rankings: Array<{ playerId: string; rank: number }> }).rankings
+      .push({ playerId: 'p0', rank: 1 }, { playerId: 'p2', rank: 2 });
+    room.state!.currentPlayerIndex = 1;
+    room.state!.lastPlay = null;
+    room.state!.lastPlayPlayerIndex = -1;
+    room.state!.passCount = 0;
+    await (room as unknown as { aiPlay(useModel?: boolean): Promise<void> }).aiPlay(false);
+    assert.notEqual(bufferAtFlush, null, 'persistRoundOutcome must have run');
+    assert.ok(bufferAtFlush! >= 1, 'the final decision must already be buffered when the round flushes');
+    assert.equal(lastAtFlush!.seat, 1, 'the flushed batch ends with the finishing decision');
+    assert.ok(lastAtFlush!.finalPick, 'the finishing decision carries its pick');
+  } finally {
+    (proto as { persistRoundOutcome: unknown }).persistRoundOutcome = original;
+    if (previous === undefined) delete process.env.OOWSP_DISABLE_PERSISTENCE;
+    else process.env.OOWSP_DISABLE_PERSISTENCE = previous;
+    room.clearPlayers();
+  }
+});

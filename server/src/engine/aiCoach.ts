@@ -72,10 +72,19 @@ export function selectKeyDecisions(decisions: any[], limit: number): any[] {
     if (value == null || value === 'PASS') return true;
     if (typeof value !== 'string') return false;
     if (value.includes(',')) return false;
-    const m = value.match(/^([a-z_]+):(\d+):(\d+)$/);
+    // Type names may end in digits (bomb4/bomb5/bomb6) — the first regex
+    // draft rejected every bomb decision outright while the prompt asked
+    // about bomb timing.
+    const m = value.match(/^([a-z_]+[0-9]*):(\d+):(\d+)$/);
     if (!m) return false;
     const [, type, , count] = m;
-    const expected: Record<string, number> = { single: 1, pair: 2, triple: 3, bomb4: 4, bomb5: 5, bomb6: 6 };
+    // Fixed-size shapes get strict counts; variable-size shapes (king_bomb)
+    // only need a plausible card count. Legacy card-id records (a single id
+    // in the third segment) fail these checks.
+    const expected: Record<string, number> = {
+      single: 1, pair: 2, triple: 3, bomb4: 4, bomb5: 5, bomb6: 6,
+      straight: 5, triple_pair: 5, consecutive_pair: 6, flush_straight: 5,
+    };
     if (expected[type] !== undefined) return Number(count) === expected[type];
     return Number(count) > 0 && Number(count) <= 27;
   };
@@ -88,15 +97,25 @@ export function selectKeyDecisions(decisions: any[], limit: number): any[] {
     || (d.initialPick && d.finalPick && d.initialPick !== d.finalPick));
   const key = usable.filter(isKey);
   const rest = usable.filter(d => !isKey(d) && d.decisionPath !== 'forced');
-  const keepKey = key.slice(-limit);
-  const need = limit - keepKey.length;
-  const keepRest = need > 0 ? rest.slice(-need) : [];
+  // Reserve ~30% of the budget for UNADJUSTED decisions. Filling every slot
+  // with adjusted picks hid the opposite failure mode — plays where a guard
+  // should have fired but did not, so the naive initial pick stood. The
+  // remaining slots backfill from the adjusted pool when the unadjusted one
+  // runs short. (slice(-0) returns the whole array — guard the zero quotas.)
+  const restQuota = Math.floor(limit * 0.3);
+  const keepRest = restQuota > 0 ? rest.slice(-restQuota) : [];
+  const keyQuota = limit - keepRest.length;
+  const keepKey = keyQuota > 0 ? key.slice(-keyQuota) : [];
   return [...keepRest, ...keepKey];
 }
 
 function summarizeRecord(r: any) {
   return {
-    round: r.round_number ?? null,
+    // room_id + round_number link the game summary to its decisions (the
+    // decision records carry the same pair) so a coach can tie a move to
+    // the outcome it belonged to.
+    room_id: r.room_id ?? r.roomId ?? null,
+    round_number: r.round_number ?? null,
     difficulty: r.ai_difficulty ?? null,
     composition: r.composition ?? null,
     winner_team: r.winner_team ?? null,
@@ -109,9 +128,16 @@ function summarizeRecord(r: any) {
 
 function summarizeDecision(d: any) {
   return {
+    // roomId/round/actionIndex line the decision up with its game record
+    // (the records summary carries room_id + round_number).
+    roomId: d.roomId ?? null,
+    round: d.round ?? null,
+    actionIndex: d.actionIndex ?? null,
     seat: d.seat ?? null,
     difficulty: d.difficulty ?? null,
     decisionPath: d.decisionPath ?? null,
+    model: d.model ?? null,
+    modelProposal: d.modelProposal ?? null,
     action: d.action ?? null,
     free: d.free ?? null,
     lastPattern: d.lastPattern ?? null,
@@ -144,7 +170,32 @@ function difficultyDistribution(decisions: any[]): Record<string, number> {
 }
 
 export function buildCoachPrompt(records: any[], decisions: any[]): { system: string; user: string } {
-  const system = `你是四人两队掼蛋的 AI 策略分析教练。基于给出的"近期对局汇总"和"AI 决策明细"（均为本地规则 AI 的公开决策，可能是人机或人对局）分析本地 AI 决策逻辑可优化之处。字段说明：decisionPath=forced(仅一种合法出法)/heuristic(轻量快选)/analysis(完整本地分析)；free=true为主动领出、false为跟牌（lastPattern=所跟的上一手牌）；handSize=决策时自己手牌数（2026-12-02前的旧记录此字段是出牌后剩余数，解释旧数据时注意）；oppMin=未出完对手的最少剩牌；leadCount=所跟牌的领出者剩牌（判断竞争/出炸是否值得看这个，不是oppMin）；partnerCount=队友剩牌（已出完为null）；nextCount=下家剩牌；level=当局级牌（级牌rank=level时大于A，如level=3时pair:3是级牌对、比pair:14强）；handRanks=决策时该AI自己手牌的rank:count摘要（逗号分隔，J/Q/K/A/SJ/BJ=11~16，如"3:2,5:3,K:1"），handWilds=其中红桃级牌（逢人配/百搭）张数——**评估"是否该出更便宜的牌"时必须先查handRanks确认是否存在更小同牌型**，若不存在则该决策是被迫的、不算问题；initialPick=初始本地选择，afterGuards=策略校验后，afterTwoTricks=两墩精修后（两墩精修仅high难度启用：normal/low难度下afterTwoTricks恒等于afterGuards，这是设计而非故障），finalPick=最终出牌，adjustedFromInitial=是否被改动，出牌字段格式统一为 牌型:点数:张数（如single:5:1=单张5、pair:9:2=对9、bomb4:6:4=四张6的炸弹、triple_pair:8:5=三带二），PASS=过牌；点数与handRanks一致（11~16=J/Q/K/A/SJ/BJ），点数=level的牌是级牌（大于A小于王），appliedRules=触发的策略规则（常见：urgent_interception=对手剩牌≤2的报牌紧急拦截，ordinary_contest=对手≤12张时的普通竞争跟牌，tempo_contest=对手连续控局后的反制，partner_head=队友头游后的防守，control_spend/economy=节省牌力，opening_resource=开局保留王/炸弹等控制资源，bomb_structure=避免拆炸弹，reported_defence=针对报牌的防守（下家报牌或报牌对手领出时，自动选同牌型最强响应封锁），team_trick/team_lead/partner_cooperation=配合队友，paired_outcome=配对推演更优，two_tricks/two_trick_position=两墩精修（仅high难度，推演未来两墩收益后替换选择），ready_exit=收官出牌（进入收尾路线按既定顺序走），continuation=保留已验证的连续控牌路线，last_defender/deny_double_win/proven_control=安全封锁（残局最后防守者/阻止对手双下/存在公开无敌的更省控牌））。要求：①只依据给定数据，不臆造牌局与手牌；②评估出牌是否与上下文匹配（如oppMin很大时是否值得出炸/拦截）；③按优先级列出问题，每条给出 problem（问题）、evidence（数据证据，引用具体记录字段）、suggestion（可落地的规则化建议）、expected_gain（预期收益）、confidence（高/中/低）；④指出可能过拟合或证据不足的地方。只输出 JSON，格式：{"summary":string,"issues":[{"problem":string,"evidence":string,"suggestion":string,"expected_gain":string,"confidence":string}],"risks":string[]}。`;
+  const system = `## 角色与目标
+你是四人两队掼蛋的 AI 策略分析教练。基于给出的"近期对局汇总"和"AI 决策明细"做**离线复盘**：每副结束后保存的结果与决策，报告不会自动改动出牌逻辑；可能是人机或人对局。目标：分析本地 AI 决策逻辑可优化之处。
+
+## 座位与队伍
+seat 0/2 属 0 队、seat 1/3 属 1 队；对局汇总的 winner_team 按此对应。对局汇总的room_id+round_number与决策明细的roomId/round/actionIndex可互相关联，把某手牌对应到它所属的那副结果。
+
+## 决策管线（定位问题阶段）
+initialPick=局部评分排序后的初选 → afterGuards=策略护栏校验后 → afterTwoTricks=两墩精修后（仅high难度启用：normal/low难度下afterTwoTricks恒等于afterGuards，这是设计而非故障）→ finalPick=最终出牌；adjustedFromInitial=是否被改动。定位问题时区分三个阶段：初选本身不合理（评分/排序问题）、护栏改坏或该拦未拦（比较afterGuards与initialPick的差异方向）、两墩精修副作用（afterTwoTricks改坏afterGuards）——suggestion应落到具体规则或阶段。
+
+## 字段说明
+decisionPath=forced(仅一种合法出法)/heuristic(轻量快选)/analysis(完整本地分析)/model(该手由云端模型提案，model=模型名，modelProposal=模型原始提案，可与finalPick对比判断是模型选错还是本地改选)；free=true为主动领出、false为跟牌（lastPattern=所跟的上一手牌）；handSize=决策时自己手牌数（2026-12-02前的旧记录此字段是出牌后剩余数，解释旧数据时注意）；oppMin=未出完对手的最少剩牌；leadCount=所跟牌的领出者剩牌（判断竞争/出炸是否值得看这个，不是oppMin）；partnerCount=队友剩牌（已出完为null）；nextCount=下家剩牌；level=当局级牌（级牌rank=level时大于A，如level=3时pair:3是级牌对、比pair:14强）；handRanks=决策时该AI自己手牌的rank:count摘要（逗号分隔，J/Q/K/A/SJ/BJ=11~16，如"3:2,5:3,K:1"），handWilds=其中红桃级牌（逢人配/百搭）张数——**已计入handRanks对应级牌的计数中，勿重复计算**。
+
+## 牌型与点数
+出牌字段格式统一为 牌型:点数:张数（如single:5:1=单张5、pair:9:2=对9、bomb4:6:4=四张6的炸弹、triple_pair:8:5=三带二），PASS=过牌；点数与handRanks一致（11~16=J/Q/K/A/SJ/BJ），点数=level的牌是级牌（大于A小于王）。实际出现的牌型：single/pair/triple(三张)/triple_pair(三带二,5张)/straight(顺子,固定5张)/consecutive_pair(连对,3对6张)/plane(钢板,连续两组三张共6张)/bomb4~bomb10(同点数四张及以上炸弹,逢人配可凑成更大炸弹)/flush_straight(同花顺,5张)/king_bomb(王炸)。大小关系：普通牌型同型比点数；炸弹按张数升级（bomb4<bomb5<bomb6<bomb7…），**同花顺介于五炸与六炸之间**，王炸最大；任何炸弹可压任何普通牌型；顺子/连对/钢板的点数取连续段的最高点。
+
+## handRanks 的边界（防幻觉）
+handRanks不含花色：不能据此断言存在或不存在同花顺，也不能确认散牌是否恰好成顺/连对；涉及成顺、同花、拆组的怀疑应写入risks或标低置信度。评估"是否该出更便宜的牌"时先查handRanks：若无更小同牌型，该具体指控不成立；但点数摘要无法验证逢人配替代与拆组代价，跟牌时PASS也是备选，不能仅凭handRanks断言某个替代出法一定更优。
+
+## appliedRules 规则说明
+urgent_interception=对手剩牌≤2的报牌紧急拦截；ordinary_contest=对手≤12张时的普通竞争跟牌；tempo_contest=对手连续控局后的反制；partner_head=队友头游后的防守；control_spend/economy=节省牌力；opening_resource=开局保留王/炸弹等控制资源；bomb_structure=避免拆炸弹；reported_defence=针对报牌的防守（下家报牌或报牌对手领出时，自动选同牌型最强响应封锁）；team_trick/team_lead/partner_cooperation=配合队友；paired_outcome=配对推演更优；two_tricks/two_trick_position=两墩精修（仅high难度，推演未来两墩收益后替换选择）；ready_exit=收官出牌（进入收尾路线按既定顺序走）；continuation=保留已验证的连续控牌路线；finish=收官优先；team_baseline=团队路线基线；last_defender/deny_double_win/proven_control=安全封锁（残局最后防守者/阻止对手双下/存在公开无敌的更省控牌）。
+
+## 分析原则与证据标准
+每条建议引用具体样本（用roomId/round/actionIndex定位）；区分已观察到的事实、待验证的策略假设和缺失的证据；只有替代动作的合法性可从记录确认时才提出具体替代出法；规则触发、动作改选和单局输赢本身不能证明策略优劣；样本混合了被改选与未改写的决策（未改写约占三成，不足时以被改选补满），不能用样本比例估计全局发生率。证据充分时给出：规则的触发条件、应保留的例外、如何用固定种子对局对比新旧策略；证据不足时写入risks，允许issues为空。
+
+## 输出 JSON 格式
+只输出 JSON：{"summary":string,"issues":[{"problem":string,"evidence":string,"suggestion":string,"expected_gain":string,"confidence":string}],"risks":string[]}。`;
   const user = `近期对局汇总(${records.length}条)：\n${JSON.stringify(records.map(summarizeRecord))}\n\nAI 决策明细(${decisions.length}条，难度分布${JSON.stringify(difficultyDistribution(decisions))}，free/lastPattern/oppMin/partnerCount/nextCount/handSize 为决策时公开上下文)：\n${JSON.stringify(decisions.map(summarizeDecision))}\n\n请输出上述 JSON。`;
   return { system, user };
 }
@@ -252,7 +303,12 @@ export async function runCoachAnalysis(input: {
   const decisionBudget = clampInt(input.decisions, 1, maxDecisionsCap, 60);
 
   const records = readGameRecords(games);
-  const decisions = selectKeyDecisions(readAiDecisions(decisionBudget * 4), decisionBudget);
+  // Sample decisions from the SAME batch of games as the records summary:
+  // decisions from games the coach cannot see would be unlinkable — the
+  // model could not tie a move to the outcome it belonged to.
+  const roomIds = new Set(records.map((r: any) => r.room_id ?? r.roomId).filter(Boolean));
+  const pool = roomIds.size ? readAiDecisions(0).filter((d: any) => roomIds.has(d.roomId)) : readAiDecisions(decisionBudget * 4);
+  const decisions = selectKeyDecisions(pool, decisionBudget);
   if (!records.length && !decisions.length) {
     return { ok: false, error: '暂无可分析的对局数据（先打几局产生记录）' };
   }

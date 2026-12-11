@@ -34,6 +34,8 @@
 | `level` | 当局级牌等级——`rank=level` 的牌是级牌（大于 A 小于王），如 level=3 时 `pair:3` 是级牌对 |
 | `handRanks` | 决策时该 AI **自己手牌**的 rank:count 摘要（如 `3:2,5:3,K:1`；J/Q/K/A/SJ/BJ=11~16）——验证"是否有更便宜的响应"的依据 |
 | `handWilds` | 手牌中红桃级牌（逢人配/百搭）张数 |
+| `actionIndex` | 决策时本副的公开动作序号（与 `roomId`/`round` 一起把决策关联到对局记录 `room_id`+`round_number`） |
+| `modelProposal` | `decisionPath=model` 时云端模型的原始提案（纯本地路径为 null）——区分"模型选错"与"本地改选" |
 | `elapsedMs` | 该手决策耗时（ms） |
 
 > 以上上下文字段均为公开信息（牌数可从出牌历史推得），不含任何隐藏手牌。
