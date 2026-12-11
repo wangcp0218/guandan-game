@@ -242,3 +242,39 @@ test('buildCoachPrompt carries the linkage keys and the evidence standards', () 
   assert.match(system, /允许issues为空/);
   assert.match(system, /modelProposal/);
 });
+
+test('selectKeyDecisions reserves slots for unadjusted decisions', () => {
+  // Filling the whole budget with adjusted picks hid the opposite failure
+  // mode: plays where a guard should have fired but did not, so the naive
+  // initial pick stood. ~30% of the budget now goes to unadjusted decisions.
+  const adjusted = Array.from({ length: 10 }, (_, i) => ({
+    seat: i, decisionPath: 'analysis', adjustedFromInitial: true,
+    initialPick: 'PASS', afterGuards: 'single:5:1', finalPick: 'single:5:1',
+  }));
+  const unadjusted = Array.from({ length: 5 }, (_, i) => ({
+    seat: 100 + i, decisionPath: 'analysis', adjustedFromInitial: false,
+    initialPick: 'single:5:1', finalPick: 'single:5:1',
+  }));
+  const picked = selectKeyDecisions([...adjusted, ...unadjusted], 10);
+  const unadjustedPicked = picked.filter((d: any) => d.seat >= 100);
+  assert.equal(unadjustedPicked.length, 3, '30% of the budget goes to unadjusted decisions');
+  assert.equal(picked.length, 10, 'the budget stays full');
+});
+
+test('buildCoachPrompt documents the pipeline stages, seat teams and suit blindness', () => {
+  const { system } = buildCoachPrompt([], []);
+  // Seat→team mapping lets the model tie a decision's seat to winner_team.
+  assert.match(system, /seat 0\/2 属 0 队、seat 1\/3 属 1 队/);
+  // The four-stage pipeline: suggestions must localize the failing stage.
+  assert.match(system, /初选本身不合理/);
+  assert.match(system, /护栏改坏或该拦未拦/);
+  assert.match(system, /两墩精修副作用/);
+  // handRanks has no suits: no flush/straight assertions from rank counts.
+  assert.match(system, /handRanks不含花色/);
+  assert.match(system, /同花顺介于五炸与六炸之间/);
+  // handWilds is a subset of handRanks' level-rank count.
+  assert.match(system, /勿重复计算/);
+  // The full rules legend includes the remaining AI_POLICY_PRIORITY entries.
+  assert.match(system, /finish=收官优先/);
+  assert.match(system, /team_baseline=团队路线基线/);
+});
