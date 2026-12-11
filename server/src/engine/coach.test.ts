@@ -208,3 +208,37 @@ test('selectKeyDecisions drops legacy card-id records from the prompt payload', 
   assert.ok(picked.every((d: any) => !String(d.finalPick).includes(',')));
   assert.ok(picked.some((d: any) => d.afterGuards === 'single:4:1'));
 });
+
+test('selectKeyDecisions keeps bomb decisions — the type name ends in digits', () => {
+  const decisions = [
+    // The first regex draft ([a-z_]+) rejected bomb4/bomb5/bomb6 outright,
+    // dropping every bomb decision while the prompt asked about bomb timing.
+    { seat: 0, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'PASS', afterGuards: 'bomb4:6:4', finalPick: 'bomb4:6:4' },
+    { seat: 1, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'pair:8:2', afterGuards: 'bomb5:3:5', finalPick: 'bomb5:3:5' },
+    { seat: 2, decisionPath: 'analysis', initialPick: 'flush_straight:11:5', finalPick: 'flush_straight:11:5' },
+    // Legacy card-id bombs stay excluded (comma list / wrong count).
+    { seat: 3, decisionPath: 'analysis', adjustedFromInitial: true, initialPick: 'PASS', afterGuards: 'bomb4:6:4,15,82,95', finalPick: 'bomb4:6:4,15,82,95' },
+  ];
+  const picked = selectKeyDecisions(decisions, 4);
+  assert.equal(picked.length, 3, 'the three well-formed bomb records survive');
+  assert.ok(picked.some((d: any) => d.finalPick === 'bomb4:6:4'));
+  assert.ok(picked.some((d: any) => d.finalPick === 'bomb5:3:5'));
+  assert.ok(!picked.some((d: any) => String(d.finalPick).includes(',')));
+});
+
+test('buildCoachPrompt carries the linkage keys and the evidence standards', () => {
+  const { system, user } = buildCoachPrompt(
+    [{ room_id: 'r-1', round_number: 3, ai_difficulty: 'high', composition: 'human-ai', winner_team: 0, final_level: 5 }],
+    [{ roomId: 'r-1', round: 3, actionIndex: 12, seat: 0, action: 'single:5:1', difficulty: 'high', adjustedFromInitial: false }],
+  );
+  // Linkage: the model must be able to tie a decision to its game record.
+  assert.match(system, /room_id\+round_number/);
+  assert.match(system, /roomId\/round\/actionIndex/);
+  assert.match(user, /"room_id":"r-1"/);
+  assert.match(user, /"roomId":"r-1","round":3,"actionIndex":12/);
+  // Evidence standards: no absolute "forced" verdicts from handRanks alone,
+  // and the model may return an empty issue list when evidence is thin.
+  assert.match(system, /不能仅凭handRanks断言/);
+  assert.match(system, /允许issues为空/);
+  assert.match(system, /modelProposal/);
+});

@@ -1071,7 +1071,7 @@ export class GameRoom {
   private recordAiDecisionDetail(
     seatIndex: number, round: number, pattern: CardPattern | null,
     trace: AiDecisionTrace | undefined, handSize: number, elapsedMs: number,
-    decisionContext?: { free: boolean; lastPattern: string | null; oppMin: number | null;
+    decisionContext?: { actionIndex: number; free: boolean; lastPattern: string | null; oppMin: number | null;
       partnerCount: number | null; nextCount: number | null; leadCount: number | null; level: number;
       handRanks: string; handWilds: number },
   ) {
@@ -1086,6 +1086,11 @@ export class GameRoom {
       decisionPath: trace?.decisionPath ?? 'analysis',
       model: trace?.model ?? null,
       action,
+      // The model's original proposal when decisionPath=model, so a coach can
+      // tell a bad model suggestion from a bad local override. Null on the
+      // pure-local path.
+      modelProposal: adj?.modelProposal ?? null,
+      actionIndex: decisionContext?.actionIndex ?? null,
       // initialPick: after local analysis ranking, before strategy guards.
       // finalPick: what was actually played. afterGuards/afterTwoTricks show the
       // intermediate adjustments; appliedRules lists the guard rules that fired.
@@ -1193,6 +1198,10 @@ export class GameRoom {
       const partnerState = context.players.find(p => p.relation === 'partner');
       const nextState = context.players.find(p => p.seatIndex === (playerIdx + 1) % MAX_PLAYERS);
       const decisionContext = {
+        // actionIndex: the round's public action sequence number at decision
+        // time — lets the coach line a decision up with its game record and
+        // with the other decisions of the same deal.
+        actionIndex,
         free: isFreePlay,
         lastPattern: this.state.lastPlay
           ? `${this.state.lastPlay.type}:${this.state.lastPlay.rank}:${this.state.lastPlay.cards.length}`
@@ -1212,12 +1221,20 @@ export class GameRoom {
         handWilds,
       };
 
+      // Record BEFORE executing: a settlement-triggering play flushes and
+      // clears the decision buffer inside playCards (persistRoundOutcome), so
+      // recording afterwards dropped the round's final decision — the exact
+      // move most worth reviewing. The (exceptional) failure path pops the
+      // buffered record so the log stays truthful.
+      this.recordAiDecisionDetail(playerIdx, expectedRound, pattern, trace,
+        handSizeAtDecision, performance.now() - decisionStarted, decisionContext);
       executed = pattern
         ? this.playCards(player.id, pattern.cards, { type: pattern.type, rank: pattern.rank }).success
         : this.handlePass(player.id).success;
-      if (!executed) throw new Error('Decision could not be applied to the current trick');
-      if (executed) this.recordAiDecisionDetail(playerIdx, expectedRound, pattern, trace,
-        handSizeAtDecision, performance.now() - decisionStarted, decisionContext);
+      if (!executed) {
+        this.roundAiDecisions.pop();
+        throw new Error('Decision could not be applied to the current trick');
+      }
       if (executed && trace) console.info('[AI decision]', JSON.stringify({
         room: this.id, round: expectedRound, seat: playerIdx, action: actionIndex + 1,
         ...trace, played: pattern ? `${pattern.type}:${pattern.rank}` : 'PASS',
