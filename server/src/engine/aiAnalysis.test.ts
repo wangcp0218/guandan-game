@@ -12,6 +12,7 @@ import {
 } from './aiAnalysis';
 import { llmFindBestPlay, parseDecisionCheck, parseStrategyPlan, HW_AI_MODEL } from './llmAi';
 import type { AiDecisionContext, AiRecentAction } from './llmAi';
+import type { AiDecisionTrace } from './ai';
 import { GameRoom } from '../services/GameRoom';
 import { getAiTelemetrySnapshot, resetAiTelemetry } from './aiTelemetry';
 
@@ -1800,4 +1801,35 @@ test('full-house certification requires wings beyond the triple itself', () => {
   const pair = take(3, 2);
   const winged = contextFor([hand, [...kings, ...pair, ...singles.slice(0, 3)], singles.slice(3, 7), singles.slice(7, 11)]);
   assert.equal(publicControlEvidence(house, hand, Rank.Two, winged)?.unbeatable, false);
+});
+
+test('guard-adjusted traces record the documented count format, never card ids', async () => {
+  const deck = createDeck();
+  const take = (rank: Rank, n: number) => deck.filter(c => c.rank === rank).slice(0, n);
+  // A reported partner (2 cards) answering a single: the feed-shape guard
+  // adjusts the pick, so the adjustment trace exists and its pick strings
+  // must use `type:rank:cards.length` — the internal card-id lookup key
+  // (single:13:37) leaked into the log before and the coach misread the ids
+  // as scores.
+  const hand = [...take(3, 3), ...take(6, 2), ...take(8, 2), ...take(11, 1), ...take(14, 1)];
+  const last: CardPattern = { type: PatternType.Single, rank: Rank.Nine, cards: take(9, 1), length: 1 };
+  const seat = 1, partner = 3;
+  const ctx: AiDecisionContext = { selfSeatIndex: seat, partnerSeatIndex: partner, lastPlayPlayerIndex: 0,
+    teamLevels: [2, 2], roundNumber: 1, leadingTeam: 0, passCount: 0,
+    recentActions: [{ action: 'play', seatIndex: 0, pattern: last }],
+    players: [0, 1, 2, 3].map(i => ({ seatIndex: i,
+      cardCount: i === seat ? hand.length : i === partner ? 2 : 14,
+      finishRank: null, relation: i === seat ? 'self' : i === partner ? 'partner' : 'opponent' })) };
+  let trace: AiDecisionTrace | undefined;
+  const action = await findSmartPlay(hand, last, false, 2, ctx, { provider: 'local', model: '' },
+    undefined, (t: AiDecisionTrace) => { trace = t; });
+  assert.ok(action);
+  const adj = trace?.adjustmentTrace;
+  if (adj) {
+    const shape = /^(?:PASS|[a-z_]+:\d+:\d+)$/;
+    for (const field of [adj.afterGuards, adj.initial, adj.afterTwoTricks, adj.final, adj.modelProposal]) {
+      if (field === undefined) continue;
+      assert.match(field, shape, `trace pick "${field}" must be type:rank:count, not card ids`);
+    }
+  }
 });

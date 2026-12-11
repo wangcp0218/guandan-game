@@ -1862,7 +1862,7 @@ export async function findSmartPlay(
       const oppMinNow = liveOpponents.length ? Math.min(...liveOpponents.map(p => p.cardCount)) : Infinity;
       const leaderState = context?.players.find(p => p.seatIndex === context.lastPlayPlayerIndex);
       const leaderCountNow = leaderState && leaderState.finishRank === null ? leaderState.cardCount : 0;
-      if (best && accepted && isBombPattern(best) && !isBombPattern(accepted)
+      if (best && isBombPattern(best) && !(accepted && isBombPattern(accepted))
         && leaderCountNow > 10 && oppMinNow > 8) return accepted;
       const rule = gain >= 0.5 ? 'two_tricks' : 'two_trick_position';
       corrections = [...corrections, { rule, priority: AI_POLICY_PRIORITY[rule],
@@ -1873,11 +1873,21 @@ export async function findSmartPlay(
   const local = baseline;
   const prepared = compareTwoTricks(local);
   const adjustmentTraceOf = (final: CardPattern | null, proposal?: CardPattern | null): AiDecisionTrace['adjustmentTrace'] => {
+    // Equality compares internal keys (card-id precise); the RECORDED strings
+    // use the documented `type:rank:cards.length` display format. Reusing the
+    // lookup key here leaked card ids into the log whenever a guard adjusted
+    // the pick (single:13:37), which the coach misread as scores.
     const original = key(baseline), ready = key(prepared), played = key(final);
     const suggested = proposal === undefined ? undefined : key(proposal);
     const initial = key(fallbackResult);
     if (initial === original && original === ready && ready === played && (suggested === undefined || suggested === played)) return;
-    return { initial: initial === original ? undefined : initial, afterGuards: original, afterTwoTricks: ready === original ? undefined : ready, final: played, modelProposal: suggested };
+    return {
+      initial: initial === original ? undefined : policyAction(fallbackResult),
+      afterGuards: policyAction(baseline),
+      afterTwoTricks: ready === original ? undefined : policyAction(prepared),
+      final: policyAction(final),
+      modelProposal: suggested === undefined ? undefined : policyAction(proposal ?? null),
+    };
   };
   const localNotes = corrections;
   options.onLocalReady?.(prepared);
