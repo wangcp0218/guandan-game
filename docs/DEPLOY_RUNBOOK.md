@@ -118,18 +118,9 @@ ssh -i ~/.ssh/id_ed25519_oowsp_deploy fes@192.168.150.34 'set -e
 
 ## 9. AI 教练（服务器端页面）
 
-大厅右上「AI 教练」入口 → `/coach` 页面。点击后由**服务器**读取最近对局汇总（`data/records.json`）与 AI 决策明细（`data/ai-decisions.jsonl`），发给云端模型（HWCloud）分析，结果显示在页面并可下载；同时存档到 `data/coach-reports/`。**开发机不参与运行。**
+登录后，在大厅打开「AI 教练」，输入访问口令和最近结算副数，再点击「下载数据」。服务器读取 `data/records.json` 及仍保留的两份 AI 决策日志，按房间和副数关联，通过现有 Socket.IO 连接返回 ZIP。包内含 `rounds.json`、`ai-decisions.jsonl`、数据说明和参考分析提示词，可交给其他 Agent 离线复盘。
 
-`.env.production` 配置：
-- `COACH_TOKEN`：访问口令（**必填，未设置则功能禁用**）。
-- `COACH_MODEL`：默认取 `HWCLOUD_MODEL`（否则 `HW_AI_MODEL`）。
-- `COACH_MAX_GAMES`(默认 30) / `COACH_MAX_DECISIONS`(默认 120)：单次取样上限。
-- `COACH_COOLDOWN_SEC`(默认 60)：同一用户调用冷却。
-- `COACH_TIMEOUT_MS`(默认 60000) / `COACH_MAX_OUTPUT_TOKENS`(默认 4096)。
-- 复用 `HWCLOUD_BASE_URL` / `HWCLOUD_API_KEY`（或 `COACH_BASE_URL` / `COACH_API_KEY` 覆盖）。
-- 教练页也可**按次指定** 模型 URL / API Key / 模型名（默认 HW 那套；API Key 留空=用服务器默认，避免把服务器密钥下发到浏览器）。
-
-依赖 `data/ai-decisions.jsonl`（由「AI 难度+数据记录」PR 引入）。注意此功能会产生云端调用费用，已内置口令 + 限流。
+`COACH_TOKEN` 用于访问验证，未设置时禁用功能。`COACH_MAX_GAMES` 可限制单次导出副数，默认 100。服务使用 Node.js 内置的 DEFLATE 压缩与 CRC32（Node.js 22.15+）生成 ZIP。
 
 ### 8.1 「服务器改 git 干净部署」评估（P1，结论：暂缓）
 

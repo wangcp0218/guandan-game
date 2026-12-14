@@ -6,7 +6,7 @@ import { RoomManager } from '../services/RoomManager';
 import { GameRoom } from '../services/GameRoom';
 import { createUser, findUserByUsername, findUserById, saveGameRecord } from '../db/database';
 import { fetchAvailableAiModels, normalizeAiSelection } from '../engine/llmAi';
-import { runCoachAnalysis } from '../engine/aiCoach';
+import { createCoachExport, type CoachExportResult } from '../engine/aiCoach';
 import { GamePhase, type AiDifficulty, type AiProvider } from '../../../shared/types';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'oowsp-game-server-secret-2024';
@@ -24,8 +24,7 @@ const roomManager = new RoomManager();
 const WAITING_ROOM_REAP_DELAY = 60000;
 const PLAYING_ROOM_REAP_DELAY = 180000;
 const roomReapTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
-// Per-user cooldown for the AI coach (each click triggers a paid cloud call).
-const coachLastCallByUser: Map<string, number> = new Map();
+const coachExportsInProgress = new Set<string>();
 
 function cancelRoomReap(roomId: string) {
   const timer = roomReapTimers.get(roomId);
@@ -405,39 +404,26 @@ export function setupSocketHandlers(io: Server) {
     });
 
 
-    socket.on('coach_analyze', async (data: { token?: string; games?: number; decisions?: number; baseUrl?: string; apiKey?: string; model?: string }) => {
+    socket.on('coach_export', async (data: { token?: string; games?: number },
+      reply: (result: CoachExportResult) => void) => {
+      if (typeof reply !== 'function') return;
       if (!socket.userId) {
-        socket.emit('coach_error', { message: '请先登录' });
+        reply({ ok: false, error: '请先登录' });
         return;
       }
-      const cooldownMs = (Number(process.env.COACH_COOLDOWN_SEC) || 60) * 1000;
       const key = socket.userId;
-      const now = Date.now();
-      const last = coachLastCallByUser.get(key) || 0;
-      if (now - last < cooldownMs) {
-        socket.emit('coach_error', { message: `请求过于频繁，请 ${Math.ceil((cooldownMs - (now - last)) / 1000)} 秒后再试` });
+      if (coachExportsInProgress.has(key)) {
+        reply({ ok: false, error: '正在准备下载，请稍后再试' });
         return;
       }
-      // Reserve the slot immediately so concurrent clicks cannot double-charge.
-      coachLastCallByUser.set(key, now);
-      socket.emit('coach_progress', { message: '正在调用云端模型分析…' });
+      coachExportsInProgress.add(key);
       try {
-        const result = await runCoachAnalysis({
-          token: data?.token, games: data?.games, decisions: data?.decisions,
-          baseUrl: data?.baseUrl, apiKey: data?.apiKey, model: data?.model,
-        });
-        if (result.ok) {
-          socket.emit('coach_result', { report: result.report, raw: result.raw, meta: result.meta });
-        } else {
-          // A rejected request (bad token / no data) should not consume the
-          // cooldown, so the user can fix and retry.
-          coachLastCallByUser.set(key, last);
-          socket.emit('coach_error', { message: result.error || '分析失败' });
-        }
-      } catch (error: any) {
-        coachLastCallByUser.set(key, last);
-        console.error('[coach] analysis failed', error?.message || error);
-        socket.emit('coach_error', { message: error?.message || '分析失败' });
+        reply(await createCoachExport({ token: data?.token, games: data?.games }));
+      } catch (error) {
+        console.error('[coach] export failed', error);
+        reply({ ok: false, error: '下载数据失败，请稍后重试' });
+      } finally {
+        coachExportsInProgress.delete(key);
       }
     });
 

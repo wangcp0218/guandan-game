@@ -42,6 +42,7 @@ test('aiPlay records decision-time handSize and public context fields', async ()
     // The acting AI's own hand summary is recorded for coach verification.
     assert.equal(record.handRanks, '5:2');
     assert.equal(record.handWilds, 0);
+    assert.deepEqual(new Set(record.legalOptions as string[]), new Set(['pair:5:2', 'single:5:1']));
   } finally { room.clearPlayers(); }
 });
 
@@ -53,22 +54,25 @@ test('aiPlay records response context when following a trick', async () => {
   room.startGame();
   try {
     const deck = createDeck();
-    // A hand that can answer a single lead with a single jack.
+    // More legal replies than fit in the log. Four cannot beat the lead,
+    // while the lower-ranked four sevens can still beat it as a bomb.
     room.hands.set('p1', [
-      deck.find(c => c.rank === 11 && c.suit === Suit.Spade)!,
-      deck.find(c => c.rank === 11 && c.suit === Suit.Club)!,
+      ...[4, 9, 10, 11, 12, 13, 14].map((rank, index) =>
+        deck.find(c => c.rank === rank && c.suit === (index % 2 ? Suit.Club : Suit.Spade))!),
+      ...deck.filter(c => c.rank === 7).slice(0, 4),
     ]);
     room.state!.currentPlayerIndex = 0;
     room.state!.lastPlay = null;
     room.state!.passCount = 0;
-    const lead = room.hands.get('p0')![0];
+    const lead = deck.find(c => c.rank === 8 && c.suit === Suit.Spade)!;
+    room.hands.set('p0', [lead, deck.find(c => c.rank === 6 && c.suit === Suit.Spade)!]);
     assert.equal(room.playCards('p0', [lead]).success, true);
     assert.equal(room.state!.currentPlayerIndex, 1);
     await (room as unknown as { aiPlay(useModel?: boolean): Promise<void> }).aiPlay(false);
     const records = (room as unknown as { roundAiDecisions: Record<string, unknown>[] }).roundAiDecisions;
     const record = records[records.length - 1];
     assert.ok(record, 'a decision record must exist');
-    assert.equal(record.handSize, 2);
+    assert.equal(record.handSize, 11);
     assert.equal(record.free, false);
     assert.ok(String(record.lastPattern).startsWith('single:'), `was ${record.lastPattern}`);
     // For seat 1: opponents are seats 0 and 2, partner is 3, next seat is 2.
@@ -79,6 +83,14 @@ test('aiPlay records response context when following a trick', async () => {
     // The trick leader is seat 0 with 26 cards left.
     assert.equal(record.leadCount, 26);
     assert.ok(typeof record.level === 'number');
+    const options = record.legalOptions as string[];
+    const legal = new Set(['PASS', 'bomb4:7:4', ...[9, 10, 11, 12, 13, 14].map(rank => `single:${rank}:1`)]);
+    assert.equal(options.length, 6);
+    assert.equal(new Set(options).size, options.length);
+    assert.ok(options.every(option => legal.has(option)));
+    assert.ok(options.includes('PASS'));
+    assert.ok(options.includes('bomb4:7:4'));
+    assert.ok(options.includes(record.action as string));
   } finally { room.clearPlayers(); }
 });
 
@@ -118,6 +130,7 @@ test('the settlement-triggering decision is recorded before the round flush', as
     assert.ok(bufferAtFlush! >= 1, 'the final decision must already be buffered when the round flushes');
     assert.equal(lastAtFlush!.seat, 1, 'the flushed batch ends with the finishing decision');
     assert.ok(lastAtFlush!.finalPick, 'the finishing decision carries its pick');
+    assert.deepEqual(lastAtFlush!.legalOptions, ['single:5:1']);
   } finally {
     (proto as { persistRoundOutcome: unknown }).persistRoundOutcome = original;
     if (previous === undefined) delete process.env.OOWSP_DISABLE_PERSISTENCE;
