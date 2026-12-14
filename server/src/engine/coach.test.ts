@@ -36,7 +36,7 @@ test('coach export requires its passphrase and exports exactly the selected roun
   };
   process.chdir(directory);
   try {
-    const { createCoachExport } = await import('./aiCoach');
+    const { createCoachExport, getCoachExportRange } = await import('./aiCoach');
     const { appendAiDecisions, saveGameRecord } = await import('../db/database');
     delete process.env.COACH_TOKEN;
     assert.equal((await createCoachExport({ token: 'test-token' })).ok, false);
@@ -44,6 +44,10 @@ test('coach export requires its passphrase and exports exactly the selected roun
     process.env.COACH_MAX_GAMES = '2';
     process.env.OOWSP_DECISIONS_MAX_BYTES = '1';
     assert.equal((await createCoachExport({ token: 'incorrect' })).ok, false);
+    assert.equal((await getCoachExportRange('incorrect')).ok, false);
+    assert.deepEqual(await getCoachExportRange('test-token'), { ok: true, maxGames: 0 });
+    assert.deepEqual(await createCoachExport({ token: 'test-token', games: 0 }),
+      { ok: false, error: '请至少选择 1 副牌' });
     assert.deepEqual(await createCoachExport({ token: 'test-token' }), { ok: false, error: '暂无已结算的牌局可下载' });
 
     const record = {
@@ -54,6 +58,7 @@ test('coach export requires its passphrase and exports exactly the selected roun
     saveGameRecord({ ...record, roundNumber: 1 });
     saveGameRecord({ ...record, roundNumber: 2 });
     saveGameRecord({ ...record, roomId: 'human-room', roundNumber: 1 });
+    assert.deepEqual(await getCoachExportRange('test-token'), { ok: true, maxGames: 2 });
 
     appendAiDecisions([
       { roomId: 'room', round: 1, actionIndex: 0, action: 'PASS' },
@@ -90,6 +95,13 @@ test('coach export requires its passphrase and exports exactly the selected roun
     assert.ok(humanOnly.ok);
     assert.equal(humanOnly.decisions, 0);
     assert.equal(unzip(humanOnly.archive).get('ai-decisions.jsonl'), '');
+
+    delete process.env.COACH_MAX_GAMES;
+    for (let roundNumber = 3; roundNumber <= 100; roundNumber++) saveGameRecord({ ...record, roundNumber });
+    assert.deepEqual(await getCoachExportRange('test-token'), { ok: true, maxGames: 101 });
+    const allRounds = await createCoachExport({ token: 'test-token', games: 101 });
+    assert.ok(allRounds.ok);
+    assert.equal(allRounds.games, 101);
   } finally {
     if (previous.token === undefined) delete process.env.COACH_TOKEN;
     else process.env.COACH_TOKEN = previous.token;

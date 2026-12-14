@@ -127,11 +127,13 @@ export function appendAiDecisions(records: Record<string, unknown>[]) {
   fs.appendFileSync(DECISIONS_FILE, text, 'utf-8');
 }
 
-/** Most recent per-round game records (newest last), capped to `limit`. */
-export async function readGameRecords(limit: number): Promise<any[]> {
+/** Per-round game records (newest last), optionally capped to `limit`. */
+export async function readGameRecords(limit?: number): Promise<any[]> {
   try {
     const records = JSON.parse(await fs.promises.readFile(RECORDS_FILE, 'utf-8'));
-    return Array.isArray(records) ? records.slice(-limit) : [];
+    if (!Array.isArray(records)) return [];
+    const rounds = records.filter(record => record && typeof record === 'object' && !Array.isArray(record));
+    return limit === undefined ? rounds : rounds.slice(-limit);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;

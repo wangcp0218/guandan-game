@@ -109,14 +109,25 @@ export type CoachExportResult =
   | { ok: true; archive: Buffer; filename: string; games: number; decisions: number }
   | { ok: false; error: string };
 
+function configuredGameLimit(): number | undefined {
+  const limit = Number(process.env.COACH_MAX_GAMES);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+}
+
+export type CoachExportRange = { ok: true; maxGames: number } | { ok: false; error: string };
+
+export async function getCoachExportRange(token: unknown): Promise<CoachExportRange> {
+  const auth = verifyCoachToken(token);
+  if (!auth.ok) return auth;
+  return { ok: true, maxGames: (await readGameRecords(configuredGameLimit())).length };
+}
+
 export async function createCoachExport(input: { token?: unknown; games?: unknown }): Promise<CoachExportResult> {
   const auth = verifyCoachToken(input.token);
   if (!auth.ok) return auth;
-  const config = Number(process.env.COACH_MAX_GAMES);
-  const maxGames = Number.isInteger(config) && config > 0 ? Math.min(config, 100) : 100;
-  const requested = typeof input.games === 'number' && Number.isInteger(input.games) ? input.games : 10;
-  const records = (await readGameRecords(Math.max(1, Math.min(requested, maxGames))))
-    .filter(record => record && typeof record === 'object').map(exportRound);
+  const requested = typeof input.games === 'number' && Number.isSafeInteger(input.games) ? input.games : 10;
+  if (requested <= 0) return { ok: false, error: '请至少选择 1 副牌' };
+  const records = (await readGameRecords(Math.min(requested, configuredGameLimit() ?? requested))).map(exportRound);
   if (!records.length) return { ok: false, error: '暂无已结算的牌局可下载' };
 
   const selected = new Set(records.map(record => roundKey(record.room_id, record.round_number)));
