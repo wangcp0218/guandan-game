@@ -120,7 +120,7 @@ ssh -i ~/.ssh/id_ed25519_oowsp_deploy fes@192.168.150.34 'set -e
 
 登录后，在大厅打开「AI 教练」，输入访问口令和最近结算副数，再点击「下载数据」。服务器读取 `data/records.json` 及仍保留的两份 AI 决策日志，按房间和副数关联，通过现有 Socket.IO 连接返回 ZIP。包内含 `rounds.json`、`ai-decisions.jsonl`、数据说明和参考分析提示词，可交给其他 Agent 离线复盘。
 
-`COACH_TOKEN` 用于访问验证，未设置时禁用功能。`COACH_MAX_GAMES` 可限制单次导出副数，默认 100。服务使用 Node.js 内置的 DEFLATE 压缩与 CRC32（Node.js 22.15+）生成 ZIP。
+`COACH_TOKEN` 用于访问验证，未设置时禁用功能。副数滑块的最大值默认是已保存的结算副数，可通过 `COACH_MAX_GAMES` 限制单次导出副数。页面按实测压缩量估算文件大小。服务使用 Node.js 内置的 DEFLATE 压缩与 CRC32（Node.js 22.15+）生成 ZIP。
 
 ### 8.1 「服务器改 git 干净部署」评估（P1，结论：暂缓）
 

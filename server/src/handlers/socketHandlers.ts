@@ -6,7 +6,7 @@ import { RoomManager } from '../services/RoomManager';
 import { GameRoom } from '../services/GameRoom';
 import { createUser, findUserByUsername, findUserById, saveGameRecord } from '../db/database';
 import { fetchAvailableAiModels, normalizeAiSelection } from '../engine/llmAi';
-import { createCoachExport, type CoachExportResult } from '../engine/aiCoach';
+import { createCoachExport, getCoachExportRange, type CoachExportRange, type CoachExportResult } from '../engine/aiCoach';
 import { GamePhase, type AiDifficulty, type AiProvider } from '../../../shared/types';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'oowsp-game-server-secret-2024';
@@ -403,6 +403,20 @@ export function setupSocketHandlers(io: Server) {
       if (!result.success) socket.emit('error', { message: result.error });
     });
 
+
+    socket.on('coach_export_range', async (data: { token?: string }, reply: (result: CoachExportRange) => void) => {
+      if (typeof reply !== 'function') return;
+      if (!socket.userId) {
+        reply({ ok: false, error: '请先登录' });
+        return;
+      }
+      try {
+        reply(await getCoachExportRange(data?.token));
+      } catch (error) {
+        console.error('[coach] range lookup failed', error);
+        reply({ ok: false, error: '读取可导出副数失败，请稍后重试' });
+      }
+    });
 
     socket.on('coach_export', async (data: { token?: string; games?: number },
       reply: (result: CoachExportResult) => void) => {
