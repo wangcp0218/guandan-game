@@ -1086,6 +1086,7 @@ export class GameRoom {
       decisionPath: trace?.decisionPath ?? 'analysis',
       model: trace?.model ?? null,
       action,
+      legalOptions: trace?.legalOptions ?? null,
       // The model's original proposal when decisionPath=model, so a coach can
       // tell a bad model suggestion from a bad local override. Null on the
       // pure-local path.

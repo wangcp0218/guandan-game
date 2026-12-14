@@ -238,9 +238,10 @@ export function improvesTrickRoute(
     && afterCost <= beforeCost && after.teamAhead === 1 && before.teamAhead <= 0.25;
 }
 
-export function forecastTrick(hand: Card[], candidates: CardPattern[], last: CardPattern | null,
+function* forecastTrickSamples(hand: Card[], candidates: CardPattern[], last: CardPattern | null,
   level: number, context: AiDecisionContext, generate: GenerateReplies, deadline: number,
-  random: () => number = Math.random, enumerateOnly = false): Record<string, TrickForecast> | undefined {
+  random: () => number = Math.random, enumerateOnly = false,
+): Generator<void, Record<string, TrickForecast> | undefined> {
   const knowledge = buildPublicKnowledge(hand, context);
   if (!knowledge || (last && !context.players.some(p => p.seatIndex === context.lastPlayPlayerIndex))) return;
   const self = context.selfSeatIndex;
@@ -324,6 +325,7 @@ export function forecastTrick(hand: Card[], candidates: CardPattern[], last: Car
       total.partnerAhead += weight * Number(leader === context.partnerSeatIndex);
       total.samples++;
     }
+    yield;
   }
   if (!totals.length || (deals ? totals[0].samples !== deals.length : totals[0].samples < 4)) return;
   const byShape = new Map(roots.map((p, i) => {
@@ -332,6 +334,23 @@ export function forecastTrick(hand: Card[], candidates: CardPattern[], last: Car
       partnerAhead: t.partnerAhead / weightSum, allyExit: t.allyExit / weightSum, enemyExit: t.enemyExit / weightSum }];
   }));
   return Object.fromEntries(options.map(p => [p ? analysisKey(p) : 'PASS', byShape.get(shape(p))!]));
+}
+
+export function forecastTrick(...args: Parameters<typeof forecastTrickSamples>) {
+  const samples = forecastTrickSamples(...args);
+  let step = samples.next();
+  while (!step.done) step = samples.next();
+  return step.value;
+}
+
+export async function forecastTrickCooperatively(...args: Parameters<typeof forecastTrickSamples>) {
+  const samples = forecastTrickSamples(...args);
+  // A deal is evaluated for every action before yielding, so samples stay paired.
+  while (true) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const step = samples.next();
+    if (step.done) return step.value;
+  }
 }
 
 export interface EndgameRoute {
@@ -987,6 +1006,8 @@ export function createTurnEstimator(hand: Card[], plays: CardPattern[], deadline
     return result;
   };
   return {
+    fullMask,
+    maskOf,
     whole: (): TurnEstimate => { const { turns, exact } = solve(fullMask); return { turns, exact }; },
     after: (play: CardPattern): TurnEstimate => {
       const { turns, exact } = solve(fullMask ^ maskOf(play.cards));

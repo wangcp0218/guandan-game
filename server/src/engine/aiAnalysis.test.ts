@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Card, CardPattern, PatternType, Rank, Suit } from '../../../shared/types';
 import { createDeck } from './card';
+import { canBeat } from './compare';
 import { findBestPlay, generateLegalPlays, findSmartPlay, enforceTeamStrategy, finalizeAiDecision, limitModelCandidates, removeWastefulWildRealizations, groundStrategyPlan, pruneOpeningWildLeads } from './ai';
 import type { DecisionAnalysis } from './aiAnalysis';
 import {
@@ -43,6 +44,38 @@ function contextFor(hands: Card[][]): AiDecisionContext {
 function rankedHand(ranks: Rank[]): Card[] {
   return ranks.map((rank, id) => ({ id, rank, suit: [Suit.Spade, Suit.Heart, Suit.Club, Suit.Diamond][id % 4] }));
 }
+
+test('reported single keeps the ace bomb when a cheaper single can block', () => {
+  const deck = createDeck();
+  const ofRank = (rank: Rank) => deck.filter(card => card.rank === rank);
+  const hand = [...ofRank(Rank.Ace).slice(0, 4), ofRank(Rank.King)[0], ofRank(Rank.Four)[0]];
+  const options = generateLegalPlays(hand, Rank.Two);
+  const king = options.find(play => play.type === PatternType.Single && play.rank === Rank.King)!;
+  const four = options.find(play => play.type === PatternType.Single && play.rank === Rank.Four)!;
+  const queen = ofRank(Rank.Queen)[0];
+  const joker = ofRank(Rank.BigJoker)[0];
+  const farOpponent = ofRank(Rank.Three).slice(0, 4);
+  const partner = ofRank(Rank.Six).slice(0, 4);
+  const safe = contextFor([hand, [queen], partner, farOpponent]);
+  assert.equal(enforceTeamStrategy(king, options, hand, null, true, Rank.Two, safe), king);
+  assert.equal(enforceTeamStrategy(four, options, hand, null, true, Rank.Two, safe), king);
+
+  const known = contextFor([hand, [queen], partner, [joker, ...farOpponent.slice(1)]]);
+  known.publicTransfers = [{ fromSeat: 3, toSeat: 1, card: queen }];
+  assert.equal(enforceTeamStrategy(king, options, hand, null, true, Rank.Two, known), king);
+
+  const follow = contextFor([hand, [joker, ...farOpponent.slice(1)], partner, [queen]]);
+  follow.lastPlayPlayerIndex = 3;
+  follow.publicTransfers = [{ fromSeat: 1, toSeat: 3, card: queen }];
+  const last = follow.actionHistory!.find(action => action.seatIndex === 3
+    && action.pattern && canBeat(king, action.pattern, Rank.Two))?.pattern;
+  assert.ok(last);
+  const replies = options.filter(play => canBeat(play, last, Rank.Two));
+  assert.equal(enforceTeamStrategy(king, replies, hand, last, false, Rank.Two, follow), king);
+
+  const unsafe = contextFor([hand, [joker], partner, farOpponent]);
+  assert.equal(enforceTeamStrategy(king, options, hand, null, true, Rank.Two, unsafe)?.type, PatternType.Bomb4);
+});
 
 test('small hidden deal enumeration covers every allocation and respects cap', () => {
   const deck = createDeck();

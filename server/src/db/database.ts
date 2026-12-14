@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { createInterface } from 'node:readline';
 import { v4 as uuidv4 } from 'uuid';
 
 const DB_DIR = path.join(process.cwd(), 'data');
@@ -127,23 +128,38 @@ export function appendAiDecisions(records: Record<string, unknown>[]) {
 }
 
 /** Most recent per-round game records (newest last), capped to `limit`. */
-export function readGameRecords(limit = 100): any[] {
-  const records = readJson(RECORDS_FILE);
-  return limit > 0 ? records.slice(-limit) : records;
+export async function readGameRecords(limit: number): Promise<any[]> {
+  try {
+    const records = JSON.parse(await fs.promises.readFile(RECORDS_FILE, 'utf-8'));
+    return Array.isArray(records) ? records.slice(-limit) : [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
 }
 
-/** Most recent AI decision detail lines (newest last), capped to `limit`. */
-export function readAiDecisions(limit = 300): any[] {
-  ensureDb();
+/** Read retained decisions in append order, including the rotated log. */
+export async function* readAiDecisions(): AsyncGenerator<any> {
+  // Open both files before yielding so an export keeps its view through rotation.
+  const files: fs.ReadStream[] = [];
   try {
-    if (!fs.existsSync(DECISIONS_FILE)) return [];
-    const lines = fs.readFileSync(DECISIONS_FILE, 'utf-8').split('\n').filter(Boolean);
-    const parsed: any[] = [];
-    for (const line of lines) {
-      try { parsed.push(JSON.parse(line)); } catch { /* skip malformed line */ }
+    for (const name of [DECISIONS_FILE + '.1', DECISIONS_FILE]) {
+      let fd: number;
+      try { fd = fs.openSync(name, 'r'); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      files.push(fs.createReadStream(name, { fd, encoding: 'utf-8' }));
     }
-    return limit > 0 ? parsed.slice(-limit) : parsed;
-  } catch {
-    return [];
+    for (const file of files) {
+      const lines = createInterface({ input: file, crlfDelay: Infinity });
+      for await (const line of lines) {
+        let decision: any;
+        try { decision = JSON.parse(line); } catch { continue; }
+        if (decision && typeof decision === 'object') yield decision;
+      }
+    }
+  } finally {
+    for (const file of files) file.destroy();
   }
 }

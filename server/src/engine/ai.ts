@@ -5,9 +5,9 @@ import {
 } from './patterns';
 import { canBeat, isBombPattern } from './compare';
 import { llmFindBestPlay, normalizeAiSelection, DEFAULT_AI_SELECTION, LOCAL_AI_MODEL, HW_AI_MODEL } from './llmAi';
-import type { AiDecisionContext, AiStrategyPlan } from './llmAi';
+import type { AiDecisionContext, AiPlayerSnapshot, AiStrategyPlan } from './llmAi';
 import { analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildSeatLedgers, buildTeamPlan, buildTeamRoutes, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickGain, decisionTempo, enforceReportedNextPlayerMaximum, passPosition, publicControlEvidence, rankBombChanges, resourceCost, seatLacksShape, tailControlCost } from './aiAnalysis';
-import { improvesTrickRoute } from './aiAnalysis';
+import { forecastTrickCooperatively, improvesTrickRoute } from './aiAnalysis';
 import type { DecisionAnalysis, SampleResult, TeamPlan, PublicKnowledge } from './aiAnalysis';
 import { resolveDifficultyProfile } from './aiDifficulty';
 
@@ -669,38 +669,49 @@ export function remainingStructureScores(
 ): Map<CardPattern, number> {
   const estimator = createTurnEstimator(hand, allPlays, performance.now() + 4);
   const whole = analysis?.handTurns ?? estimator.whole();
-  const counts = getRankCounts(hand);
-  const groups = allPlays.filter(play => play.cards.length > 1);
-  const scores = new Map<CardPattern, number>();
-  const residualDamage = (remaining: Card[], available: CardPattern[]) => {
-    const groupedIds = new Set(available.flatMap(group => group.cards.map(card => card.id)));
-    const residualCounts = getRankCounts(remaining);
+  const { fullMask, maskOf } = estimator;
+  const groups = [...new Set(allPlays.filter(play => play.cards.length > 1).map(play => maskOf(play.cards)))];
+  const groupsByCard = hand.map((_, index) => {
+    const bit = 1 << index;
+    return groups.filter(group => (group & bit) !== 0);
+  });
+  const lowRankMasks = [...getRankCounts(hand)]
+    .filter(([rank]) => effectiveRank(rank, level) < Rank.Queen)
+    .map(([, cards]) => maskOf(cards));
+  const damageByMask = new Map<number, number>();
+  const residualDamage = (remaining: number) => {
+    const cached = damageByMask.get(remaining);
+    if (cached !== undefined) return cached;
     let damage = 0;
-    for (const [rank, cards] of residualCounts) {
-      // High singles/pairs are controls; low isolated cards are liabilities.
-      if (effectiveRank(rank, level) >= Rank.Queen) continue;
-      const split = cards.length < (counts.get(rank)?.length || 0);
-      if (cards.length === 1 && !groupedIds.has(cards[0].id)) {
-        damage += split ? 160 : 55;
-      } else if (cards.length === 2 && !available.some(group =>
-        group.cards.length > 2 && cards.every(card => group.cards.some(c => c.id === card.id)))) {
-        damage += split ? 65 : 25;
+    for (const rankMask of lowRankMasks) {
+      const cards = rankMask & remaining;
+      if (!cards) continue;
+      const firstCard = cards & -cards;
+      const otherCards = cards ^ firstCard;
+      if ((otherCards & (otherCards - 1)) !== 0) continue;
+      // A singleton needs any retained group. A pair needs a larger group
+      // containing both cards. Index by one card instead of scanning the hand.
+      const groupsWithCard = groupsByCard[31 - Math.clz32(firstCard)];
+      if (!groupsWithCard.some(group => group !== cards
+        && (group & cards) === cards && (group & remaining) === group)) {
+        const split = cards !== rankMask;
+        damage += otherCards ? (split ? 65 : 25) : (split ? 160 : 55);
       }
     }
+    damageByMask.set(remaining, damage);
     return damage;
   };
   // PASS retains the current structure. Measure damage relative to that same
   // baseline instead of charging only the play for already stranded cards.
-  const baselineDamage = residualDamage(hand, groups);
+  const baselineDamage = residualDamage(fullMask);
+  const scores = new Map<CardPattern, number>();
   for (const play of plays) {
-    const used = new Set(play.cards.map(card => card.id));
-    const remaining = hand.filter(card => !used.has(card.id));
-    const available = groups.filter(group => group.cards.every(card => !used.has(card.id)));
+    const remaining = fullMask ^ maskOf(play.cards);
     const after = analysis?.candidates[analysisKey(play)]?.remainingTurns ?? estimator.after(play);
     // Approximate partitions carry less weight than fully searched partitions.
     const weight = whole.exact && after.exact ? 420 : 240;
     scores.set(play, weight * (whole.turns - after.turns - 1)
-      - residualDamage(remaining, available) + baselineDamage);
+      - residualDamage(remaining) + baselineDamage);
   }
   return scores;
 }
@@ -733,12 +744,15 @@ function orderCandidates(
     canBeat(a, b, currentLevel) ? -1 : canBeat(b, a, currentLevel) ? 1 : 0);
   const recaptureBonus = (play: CardPattern) => {
     const used = new Set(play.cards.map(card => card.id));
-    const retained = controls.get(`${play.type}:${play.length}`)?.find(control =>
-      canBeat(control, play, currentLevel) && control.cards.every(card => !used.has(card.id)));
-    if (!retained) return 0;
-    const strength = effectiveRank(retained.rank, currentLevel);
-    // Low reserve cards are weak evidence of recapture; even A is not a lock.
-    return strength >= effectiveRank(Rank.Ace, currentLevel) ? 75 : 20;
+    for (const control of controls.get(`${play.type}:${play.length}`) ?? []) {
+      if (!canBeat(control, play, currentLevel)) break;
+      if (control.cards.every(card => !used.has(card.id))) {
+        const strength = effectiveRank(control.rank, currentLevel);
+        // Low reserve cards are weak evidence of recapture; even A is not a lock.
+        return strength >= effectiveRank(Rank.Ace, currentLevel) ? 75 : 20;
+      }
+    }
+    return 0;
   };
   const protectedCardIds = new Set(plays
     .filter(play => play.type === PatternType.FlushStraight || play.type === PatternType.KingBomb)
@@ -801,19 +815,45 @@ function enforceNextPlayerReport(
 ): CardPattern | null {
   if (!context) return proposed;
   const nextPlayer = context.players.find(p => p.seatIndex === (context.selfSeatIndex + 1) % 4);
-  if (!nextPlayer || nextPlayer.finishRank !== null) return proposed;
+  if (!nextPlayer || nextPlayer.relation !== 'opponent' || nextPlayer.finishRank !== null) return proposed;
   const maximum = enforceReportedNextPlayerMaximum(proposed, candidates, nextPlayer.cardCount, level);
-  if (!maximum || !hand || maximum === proposed) return maximum;
+  if (!proposed || !maximum || !hand || maximum === proposed) return maximum;
+  return chooseReportedBlock(proposed, maximum, candidates, hand, level, context, nextPlayer);
+}
+
+function chooseReportedBlock(
+  proposed: CardPattern, maximum: CardPattern, candidates: CardPattern[], hand: Card[], level: number,
+  context: AiDecisionContext, opponent: AiPlayerSnapshot,
+): CardPattern {
+  const knowledge = buildPublicKnowledge(hand, context);
+  const knownCards = knowledge?.knownBySeat[opponent.seatIndex];
+  const knownReplies = knownCards && knownCards.length === opponent.cardCount
+    ? generateLegalPlays(knownCards, level) : undefined;
+  const stopsOpponent = (play: CardPattern) => knownReplies
+    ? !knownReplies.some(reply => canBeat(reply, play, level))
+    : publicControlEvidence(play, hand, level, context, opponent.cardCount)?.unbeatable === true;
+  if (stopsOpponent(proposed)) return proposed;
+
   const held = getRankCounts(hand);
   const splitRank = maximum.cards.find(c => (held.get(c.rank)?.length || 0) >= 4)?.rank;
-  if (splitRank === undefined) return maximum;
-  // Against one/two remaining cards an intact bomb also blocks that reported
-  // shape. Compare that legal declaration before dismantling its rank group.
-  // The final evidence/structure checks still evaluate the replacement.
-  const intact = candidates.filter(p => isBombPattern(p)
-    && p.cards.every(c => c.rank === splitRank && !isWildCard(c, level))
-    && p.cards.length === held.get(splitRank)!.length);
-  return intact.sort((a,b) => canBeat(a,b,level) ? 1 : canBeat(b,a,level) ? -1 : 0)[0] || maximum;
+  const intact = splitRank === undefined ? undefined : candidates.find(play => isBombPattern(play)
+    && play.cards.length === held.get(splitRank)?.length
+    && play.cards.every(card => card.rank === splitRank && !isWildCard(card, level)));
+  const fallback = intact ?? maximum;
+  if (!knowledge) return fallback;
+  let block = fallback;
+  let cost = controlResourceCost(fallback, hand, level);
+  for (const play of candidates) {
+    if (play.type !== proposed.type || !canBeat(play, proposed, level)) continue;
+    // Keep an intact bomb available when selecting the cheaper interception.
+    if (intact && rankBombChanges(hand, play).some(change => change.after < 4)) continue;
+    const playCost = controlResourceCost(play, hand, level);
+    if (playCost < cost && stopsOpponent(play)) {
+      block = play;
+      cost = playCost;
+    }
+  }
+  return block;
 }
 
 function retainNextPlayerReportMaximum(
@@ -1348,28 +1388,13 @@ export function enforceTeamStrategy(
       && leaderState.cardCount <= 2) {
       // An already-unbeatable reply cannot be recaptured: escalating would
       // only hand over a stronger control for nothing.
-      const unbeatable = publicControlEvidence(result, hand, level, context)?.unbeatable === true;
-      if (!unbeatable) {
-        let strongest = candidates
-          .filter(play => play.type === result!.type && canBeat(play, last, level))
-          .reduce((best, play) => canBeat(play, best, level) ? play : best, result);
-        // Do not dismantle a natural bomb for the lock: an intact bomb of the
-        // same rank group blocks the reported shape just as well (a <=2-card
-        // leader cannot answer a bomb). Mirrors the next-seat defence.
-        if (strongest !== result) {
-          const held = getRankCounts(hand);
-          const splitRank = strongest.cards.find(c => (held.get(c.rank)?.length || 0) >= 4)?.rank;
-          if (splitRank !== undefined) {
-            const intact = candidates.filter(play => isBombPattern(play)
-              && play.cards.every(c => c.rank === splitRank && !isWildCard(c, level))
-              && play.cards.length === held.get(splitRank)!.length);
-            const bomb = intact.sort((a, b) => canBeat(a, b, level) ? 1 : canBeat(b, a, level) ? -1 : 0)[0];
-            if (bomb) strongest = bomb;
-          }
-          if (strongest !== result
-            && !materiallyBetterSimulation(result, strongest, analysis)) {
-            return changed(result, strongest, 'reported_defence')!;
-          }
+      const strongest = candidates
+        .filter(play => play.type === result!.type && canBeat(play, last, level))
+        .reduce((best, play) => canBeat(play, best, level) ? play : best, result);
+      if (strongest !== result) {
+        const block = chooseReportedBlock(result, strongest, candidates, hand, level, context, leaderState);
+        if (!materiallyBetterSimulation(result, block, analysis)) {
+          return changed(result, block, 'reported_defence')!;
         }
       }
     }
@@ -1613,6 +1638,8 @@ export interface AiDecisionTrace {
   /** Final differs from the initial local pick (after local analysis ranking,
    *  before strategy guards / two-trick refinement). */
   adjustedFromInitial: boolean;
+  /** Sample of legal declarations for review, including the executed action and follow PASS. */
+  legalOptions: string[];
   /** Adjustment trace: initial local pick -> after guards -> after two-trick -> final. */
   adjustmentTrace?: {
     initial?: string;
@@ -1650,36 +1677,48 @@ export async function findSmartPlay(
 ): Promise<CardPattern | null> {
   const allPlays = generateLegalPlays(hand, currentLevel);
   const ruleResult = findBestPlay(hand, lastPattern, isFreePlay, currentLevel, context, allPlays);
-  let legalPlays = allPlays;
-  if (!isFreePlay && lastPattern) {
-    legalPlays = legalPlays.filter(play => canBeat(play, lastPattern, currentLevel));
-  }
-  legalPlays = dedupeStrategicPlays(removeWastefulWildRealizations(legalPlays, currentLevel));
+  const allLegalPlays = !isFreePlay && lastPattern
+    ? allPlays.filter(play => canBeat(play, lastPattern, currentLevel)) : allPlays;
+  let legalPlays = dedupeStrategicPlays(removeWastefulWildRealizations(allLegalPlays, currentLevel));
   if (isFreePlay) legalPlays = pruneOpeningWildLeads(legalPlays, hand, currentLevel, context);
+  const recordDecision = (final: CardPattern | null, trace: () => Omit<AiDecisionTrace, 'legalOptions'>,
+    initial?: CardPattern | null) => {
+    if (!onDecision) return;
+    const limit = 6;
+    const options = new Set<string>();
+    if (final) options.add(policyAction(final));
+    if (!isFreePlay && lastPattern) options.add('PASS');
+    if (initial) options.add(policyAction(initial));
+    if (ruleResult) options.add(policyAction(ruleResult));
+
+    // Preserve both an ordinary and a bomb alternative when available. Fall
+    // back to the pre-pruning set so the log can show legal moves that never
+    // made the analysis shortlist.
+    for (const bomb of [false, true]) {
+      const matches = (play: CardPattern) => isBombPattern(play) === bomb && !options.has(policyAction(play));
+      const play = legalPlays.find(matches) ?? allLegalPlays.find(matches);
+      if (play) options.add(policyAction(play));
+    }
+    for (const plays of [legalPlays, allLegalPlays]) {
+      for (const play of plays) {
+        if (options.size >= limit) break;
+        options.add(policyAction(play));
+      }
+    }
+    onDecision({ ...trace(), legalOptions: [...options] });
+  };
   // Pure-local difficulty: 'low' is a lightweight tier that skips the heavy
   // analysis/rollout pipeline and plays the fast heuristic directly. Normal and
   // high spend progressively more search budget (see DifficultyProfile).
   const profile = resolveDifficultyProfile(context?.difficulty);
-  if (profile.lightweight) {
-    onDecision?.({ decisionPath: 'heuristic', adjustedFromInitial: false });
-    return enforceTeamStrategy(
-      ruleResult, legalPlays, hand, lastPattern, isFreePlay, currentLevel, context,
-    );
-  }
   // Skip strategic analysis only when there is genuinely no choice. During a
   // follow, PASS is also legal and even one playable bomb is a real decision.
-  if (isForcedAiDecision(legalPlays.length, isFreePlay)) {
-    onDecision?.({ decisionPath: 'forced', adjustedFromInitial: false });
-    return enforceTeamStrategy(
+  if (profile.lightweight || isForcedAiDecision(legalPlays.length, isFreePlay)) {
+    const final = enforceTeamStrategy(
       ruleResult, legalPlays, hand, lastPattern, isFreePlay, currentLevel, context,
     );
-  }
-  if (!shouldUseLlmForDecision(
-    hand, legalPlays, lastPattern, isFreePlay, currentLevel, context,
-  )) {
-    return enforceTeamStrategy(
-      ruleResult, legalPlays, hand, lastPattern, isFreePlay, currentLevel, context,
-    );
+    recordDecision(final, () => ({ decisionPath: profile.lightweight ? 'heuristic' : 'forced', adjustedFromInitial: false }));
+    return final;
   }
   // The hint system keeps every physical action. The model sees every distinct
   // declared strategy, with equivalent deck-copy/suit choices compressed.
@@ -1698,7 +1737,7 @@ export async function findSmartPlay(
     isFreePlay ? null : lastPattern, currentLevel, context, {}, generateLegalPlays)
     .flatMap(route => route.actionKey ? [route.actionKey] : []));
   const largeDeal = context && (hand.length > 10 || context.players.reduce((n, seat) => n + seat.cardCount, 0) > 24);
-  const earlyForecast = largeDeal ? forecastTrick(hand, completeCompressed.plays, isFreePlay ? null : lastPattern,
+  const earlyForecast = largeDeal ? await forecastTrickCooperatively(hand, completeCompressed.plays, isFreePlay ? null : lastPattern,
     currentLevel, context, generateLegalPlays, performance.now() + profile.forecastMs) : undefined;
   if (earlyForecast && completeCompressed.plays.length > LOCAL_ACTION_LIMIT) {
     // Preserve alternatives with observed finish/denial potential before the
@@ -1968,9 +2007,9 @@ export async function findSmartPlay(
         // model omitted a plan. Model prose is never evidence of retained cards.
         const grounded = groundStrategyPlan(hand, allPlays, final, analysis);
         if (grounded) onPlan?.(grounded);
-        onDecision?.({ ...executedEvidence(final), adjustmentTrace: adjustmentTraceOf(final, llmResult), decisionPath: 'model', modelRole: model === primary ? 'primary' : 'backup', model: model.model, routes: routeGoals(final), appliedRules: corrections,
+        recordDecision(final, () => ({ ...executedEvidence(final), adjustmentTrace: adjustmentTraceOf(final, llmResult), decisionPath: 'model', modelRole: model === primary ? 'primary' : 'backup', model: model.model, routes: routeGoals(final), appliedRules: corrections,
           trickSamples: analysis.trickForecast?.[key(final)]?.samples,
-          adjustedFromInitial: (final ? analysisKey(final) : 'PASS') !== (fallbackResult ? analysisKey(fallbackResult) : 'PASS') });
+          adjustedFromInitial: (final ? analysisKey(final) : 'PASS') !== (fallbackResult ? analysisKey(fallbackResult) : 'PASS') }), fallbackResult);
         return final;
       }
     } catch {}
@@ -1980,9 +2019,9 @@ export async function findSmartPlay(
   corrections = localNotes;
   const grounded = groundStrategyPlan(hand, allPlays, final, analysis);
   if (grounded) onPlan?.(grounded);
-  onDecision?.({ ...executedEvidence(final), adjustmentTrace: adjustmentTraceOf(final), decisionPath: 'analysis', routes: routeGoals(final), appliedRules: corrections,
+  recordDecision(final, () => ({ ...executedEvidence(final), adjustmentTrace: adjustmentTraceOf(final), decisionPath: 'analysis', routes: routeGoals(final), appliedRules: corrections,
     trickSamples: analysis.trickForecast?.[key(final)]?.samples, adjustedFromInitial:
-    (final ? analysisKey(final) : 'PASS') !== (fallbackResult ? analysisKey(fallbackResult) : 'PASS') });
+    (final ? analysisKey(final) : 'PASS') !== (fallbackResult ? analysisKey(fallbackResult) : 'PASS') }), fallbackResult);
   return final;
 }
 
