@@ -13,24 +13,59 @@ function setup() {
   return room;
 }
 
-test('90-second opening timeout plays one smallest card and arms the next turn', t => {
+test('30-second opening timeout plays one smallest card and arms the next turn', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const room = setup();
   try {
     const deck = createDeck();
     const hand = [3, 4, 5].map(rank => deck.find(card => card.rank === rank && card.suit === Suit.Spade)!);
     room.hands.set('p0', [...hand]);
-    t.mock.timers.tick(89_999);
+    t.mock.timers.tick(29_999);
     assert.equal(room.state!.currentPlayerIndex, 0);
     t.mock.timers.tick(1);
     assert.equal(room.state!.currentPlayerIndex, 1);
     assert.deepEqual(room.state!.lastPlay!.cards.map(card => card.id), [hand[0].id]);
     assert.equal(room.getHand('p0').length, 2);
-    assert.equal(room.state!.actionDeadline, Date.now() + 90_000);
+    assert.equal(room.state!.actionDeadline, Date.now() + 30_000);
     assert.ok(room.turnTimer);
-    t.mock.timers.tick(90_000);
+    t.mock.timers.tick(30_000);
     assert.equal(room.state!.currentPlayerIndex, 2);
     assert.equal(room.state!.passCount, 1);
+  } finally { room.clearPlayers(); }
+});
+
+test('return tribute waits 30 seconds and allows arranging the 28-card hand', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const room = setup();
+  try {
+    clearTimeout(room.turnTimer!);
+    room.turnTimer = null;
+    const deck = createDeck();
+    const tribute = deck.find(card => card.rank === Rank.Ace)!;
+    room.hands.set('p0', deck.filter(card => card.id !== tribute.id).slice(0, 27));
+    room.hands.set('p3', [tribute]);
+    const rankings = room.players.map((player, index) => ({ playerId: player.id, rank: index + 1 }));
+    const internal = room as unknown as { startTributePhase(previousRankings: typeof rankings): void };
+    internal.startTributePhase(rankings);
+
+    assert.equal(room.state!.phase, GamePhase.ReturnTribute);
+    assert.equal(room.state!.actionDeadline, Date.now() + 30_000);
+    const hand = room.getHand('p0');
+    assert.equal(hand.length, 28);
+    assert.ok(hand.some(card => card.id === tribute.id));
+    const groups = room.getArrangedHand('p0');
+    assert.ok(groups);
+    assert.deepEqual(groups.flatMap(group => group.cards.map(card => card.id)).sort((a, b) => a - b),
+      hand.map(card => card.id).sort((a, b) => a - b));
+    assert.deepEqual(room.getHand('p0'), hand);
+    t.mock.timers.tick(29_999);
+    assert.equal(room.state!.tributeExchanges[0].returnCard, null);
+    t.mock.timers.tick(1);
+    assert.ok(room.state!.tributeExchanges[0].returnCard);
+    assert.equal(room.getHand('p0').length, 27);
+    assert.equal(room.state!.phase, GamePhase.Playing);
+    assert.equal(room.state!.currentPlayerIndex, 3);
+    assert.equal(room.state!.actionDeadline, Date.now() + 30_000);
   } finally { room.clearPlayers(); }
 });
 
@@ -40,14 +75,14 @@ test('timeout may lead the heart level wildcard and finish the player', t => {
   try {
     const wild = createDeck().find(card => card.rank === Rank.Two && card.suit === Suit.Heart)!;
     room.hands.set('p0', [wild]);
-    t.mock.timers.tick(90_000);
+    t.mock.timers.tick(30_000);
     assert.equal(room.state!.currentPlayerIndex, 1);
     assert.deepEqual(room.state!.lastPlay!.cards, [wild]);
     assert.deepEqual(room.rankings, [{ playerId: 'p0', rank: 1 }]);
     // Three timed-out followers clear the trick; the partner catches wind.
-    t.mock.timers.tick(90_000);
-    t.mock.timers.tick(90_000);
-    t.mock.timers.tick(90_000);
+    t.mock.timers.tick(30_000);
+    t.mock.timers.tick(30_000);
+    t.mock.timers.tick(30_000);
     assert.equal(room.state!.currentPlayerIndex, 2);
     assert.equal(room.state!.lastPlay, null);
     assert.ok(room.turnTimer);
@@ -68,7 +103,7 @@ test('AI watchdog advances after a stalled decision, including after a disconnec
     internal.startTurn();
     t.mock.timers.tick(500);
     assert.equal(room.state!.currentPlayerIndex, 0);
-    t.mock.timers.tick(89_500);
+    t.mock.timers.tick(29_500);
     assert.equal(room.state!.currentPlayerIndex, 1);
     assert.equal(room.state!.passCount, 1);
     assert.equal(room.state!.phase, GamePhase.Playing);

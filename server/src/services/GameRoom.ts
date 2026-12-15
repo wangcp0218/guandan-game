@@ -16,9 +16,7 @@ import { recordAiDecision } from '../engine/aiTelemetry';
 import { findUserById, saveGameRecord, updateUserLevel, appendAiDecisions } from '../db/database';
 
 const MAX_PLAYERS = 4;
-const PLAYER_ACTION_TIMEOUT = 90000;
-const TURN_TIMEOUT = PLAYER_ACTION_TIMEOUT;
-const RETURN_TRIBUTE_TIMEOUT = PLAYER_ACTION_TIMEOUT;
+const PLAYER_ACTION_TIMEOUT = 30_000;
 // Keep a disconnected player's waiting-room seat reserved briefly so a flaky
 // network reconnect restores the same seat instead of reshuffling teams.
 const WAITING_DISCONNECT_GRACE = 60000;
@@ -290,7 +288,9 @@ export class GameRoom {
   }
 
   getArrangedHand(playerId: string): CardPattern[] | null {
-    if (!this.state || this.state.phase !== GamePhase.Playing || !this.hasPlayer(playerId)) return null;
+    if (!this.state || !this.hasPlayer(playerId)) return null;
+    const { phase } = this.state;
+    if (phase !== GamePhase.Playing && phase !== GamePhase.Tribute && phase !== GamePhase.ReturnTribute) return null;
     return arrangeHand(this.hands.get(playerId) || [], this.state.currentLevel);
   }
 
@@ -595,12 +595,12 @@ export class GameRoom {
     const recipientIndex = this.players.findIndex(player => player.id === exchange.toPlayerId);
     const recipient = this.players[recipientIndex];
     this.state.currentPlayerIndex = recipientIndex;
-    this.state.actionDeadline = recipient.isAI ? null : Date.now() + RETURN_TRIBUTE_TIMEOUT;
+    this.state.actionDeadline = recipient.isAI ? null : Date.now() + PLAYER_ACTION_TIMEOUT;
     this.broadcastState();
     if (recipient.isAI) {
       setTimeout(() => this.autoReturnTribute(exchange), 350);
     } else {
-      this.turnTimer = setTimeout(() => this.autoReturnTribute(exchange), RETURN_TRIBUTE_TIMEOUT);
+      this.turnTimer = setTimeout(() => this.autoReturnTribute(exchange), PLAYER_ACTION_TIMEOUT);
     }
   }
 
@@ -658,15 +658,15 @@ export class GameRoom {
     if (this.turnTimer) clearTimeout(this.turnTimer);
 
     const currentPlayer = this.players[this.state.currentPlayerIndex];
-    this.state.actionDeadline = Date.now() + TURN_TIMEOUT;
+    this.state.actionDeadline = Date.now() + PLAYER_ACTION_TIMEOUT;
     this.broadcastState();
     if (currentPlayer.isAI) {
       // Keep the same watchdog for every player. aiPlay snapshots the state,
       // so a delayed model response is ignored after this timeout advances it.
-      this.turnTimer = setTimeout(() => this.handleTimeout(), TURN_TIMEOUT);
+      this.turnTimer = setTimeout(() => this.handleTimeout(), PLAYER_ACTION_TIMEOUT);
       setTimeout(() => { if (this.turnGeneration === generation) void this.aiPlay(); }, 500);
     } else {
-      this.turnTimer = setTimeout(() => this.handleTimeout(), TURN_TIMEOUT);
+      this.turnTimer = setTimeout(() => this.handleTimeout(), PLAYER_ACTION_TIMEOUT);
     }
   }
 

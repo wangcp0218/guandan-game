@@ -30,7 +30,8 @@ function groupCost(pattern: CardPattern, level: number): number {
  * greedy partition as the fallback. No card can be duplicated or omitted. */
 export function arrangeHand(hand: Card[], level: number): CardPattern[] {
   if (!hand.length) return [];
-  if (hand.length > 27) throw new Error('Hand exceeds 27 cards');
+  // A tribute recipient holds 28 cards until they return one.
+  if (hand.length > 28) throw new Error('Hand exceeds 28 cards');
   const positions = new Map(hand.map((card, i) => [card.id, i]));
   const naturalBombs = [...new Set(hand.filter(card => card.rank <= 14).map(card => card.rank))]
     .map(rank => hand.filter(card => card.rank === rank))
