@@ -47,9 +47,6 @@ export default function GameRoom() {
     setPinnedGroups([]);
   }, [roomId, gameState?.roundNumber]);
 
-  // Arranging is allowed whenever the player is looking at a live hand:
-  // playing, tribute and return-tribute. The server's arrange_hand has no
-  // phase gate either.
   const canArrangePhase = gameState?.phase === GamePhase.Playing
     || gameState?.phase === GamePhase.Tribute
     || gameState?.phase === GamePhase.ReturnTribute;
@@ -61,7 +58,7 @@ export default function GameRoom() {
       if (!active) return;
       setArrangeEnabled(false);
       setErrorMsg('理牌超时，请重试');
-    }, 5000);
+    }, 30_000);
     getSocket()?.emit('arrange_hand', (groups: CardPattern[] | null) => {
       if (!active) return;
       window.clearTimeout(timer);

@@ -81,7 +81,7 @@ test('waiting room departure still frees the seat', () => {
   assert.equal(room.getPlayerCount(), 0);
 });
 
-test('LLM is default and AI turns retain the 90-second watchdog', () => {
+test('LLM is default and AI turns retain the 30-second watchdog', () => {
   const room = new GameRoom('ai-timeout-test', 'p0');
   assert.equal(room.aiUseLLM, true);
   room.addPlayer('p0', 'P0', 2, null);
@@ -94,6 +94,6 @@ test('LLM is default and AI turns retain the 90-second watchdog', () => {
     (room as unknown as { startTurn(): void }).startTurn();
     assert.ok(room.turnTimer);
     const remaining = room.state!.actionDeadline! - Date.now();
-    assert.ok(remaining > 89_000 && remaining <= 90_000);
+    assert.ok(remaining > 29_000 && remaining <= 30_000);
   } finally { room.clearPlayers(); }
 });
