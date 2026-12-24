@@ -40,6 +40,7 @@ Uses JSON files at `data/users.json` and `data/records.json` (no native modules 
 | `server/src/engine/compare.ts` | Pattern comparison, bomb ranking |
 | `server/src/engine/rules.ts` | Level system, tribute, partner logic |
 | `server/src/engine/ai.ts` | `findBestPlay` (sync rules, default path), `findSmartPlay` (async LLM, opt-in per room) |
+| `server/src/engine/arrangeHand.ts` | 一键理牌：分支限界精确覆盖搜索（120ms 时限，最少选项优先分支，结果与手牌数组顺序无关）。代价 = 组数 ×100 → 单张惩罚 → 三带二配对取小（仅裁决平局，远小于 100） |
 | `server/src/engine/llmAi.ts` | HWCloud (OpenAI-compatible gateway) integration, only used when the room opts into `aiUseLLM` |
 
 ### AI flow (critical)
