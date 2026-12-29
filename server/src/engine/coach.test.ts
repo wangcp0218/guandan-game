@@ -63,7 +63,8 @@ test('coach export requires its passphrase and exports exactly the selected roun
     appendAiDecisions([
       { roomId: 'room', round: 1, actionIndex: 0, action: 'PASS' },
       { roomId: 'room', round: 2, actionIndex: 1, action: 'single:5:1', handRanks: '5:1',
-        legalOptions: ['single:5:1', 'PASS'], username: 'private-name' },
+        legalOptions: ['single:5:1', 'PASS'], username: 'private-name', opponentTactics: 'ABC',
+        review: { tactic: 'B', before: 'PASS', nextLeads: [1], ranks: [2, 1, 3, 4] } },
     ]);
     appendAiDecisions([
       { roomId: 'room', round: 2, actionIndex: 4, action: 'PASS' },
@@ -83,6 +84,9 @@ test('coach export requires its passphrase and exports exactly the selected roun
     const decisions = files.get('ai-decisions.jsonl')!.trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(decisions.map(decision => decision.actionIndex), [1, 4]);
     assert.equal(decisions[0].handRanks, '5:1');
+    assert.equal(decisions[0].opponentTactics, 'ABC');
+    assert.deepEqual(decisions[0].review, { tactic: 'B', before: 'PASS', nextLeads: [1], ranks: [2, 1, 3, 4] });
+    assert.equal(decisions[1].review, null);
     assert.deepEqual(decisions[0].legalOptions, ['single:5:1', 'PASS']);
     assert.equal(decisions[1].legalOptions, null);
     assert.doesNotMatch([...files.values()].join('\n'), /private-player-id|private-name|test-token/);

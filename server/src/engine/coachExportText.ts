@@ -37,6 +37,12 @@ export function dataGuide(games: number, decisions: number): string {
 | difficulty / decisionPath | 难度 / 决策路径。forced 为强制动作，heuristic 为快速启发式，analysis 为本地分析，model 为历史模型路径 |
 | initialPick / afterGuards / afterTwoTricks / finalPick | 初始选择、策略校验后、两墩精修后、最终出牌。有些旧记录会用同一个动作补齐阶段 |
 | adjustedFromInitial / appliedRules | 最终动作是否改动初选、实际触发的策略规则 |
+| opponentTactics | 单真人房间两个机器对手启用的策略组合。off 表示全关，报单防守独立生效 |
+| review.tactic / reason | A small_bomb_attack 落后时用备用小炸夺权，B break_streak 打断真人连续控牌，C attack_lead 主攻或 support_partner 辅助。仅实际改选时记录，watchdog 表示超时使用本地方案 |
+| review.before / after / hand / played | 干预前后动作、该 AI 出牌前的完整手牌、实际出牌 |
+| review.counts / leader / streak | 按座位 0–3 的剩余张数、桌面领先座位及其连续出牌次数 |
+| review.nextLeads / wonLead | 后续最多三轮的领牌座位、本人是否取得下一轮领牌权。没有下一轮时为 null |
+| review.ranks / netLevels | 按座位排列的本副名次及该 AI 方有符号的本副升级分，计入扣级，不考虑等级上限 |
 | action / model / modelProposal | 实际出牌、历史模型名与原始提案，后两项可能为空 |
 | legalOptions | 最多 6 个经引擎确认的合法动作，按牌型:点数:张数去重。包含实际动作，跟牌时包含 PASS。优先保留规则初选、分析初选和普通牌、炸弹等备选。旧记录为 null |
 | free / lastPattern | 是否自由领牌 / 需要跟的桌面牌型 |
