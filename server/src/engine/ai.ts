@@ -1035,6 +1035,8 @@ function blocksReportedSingle(
 // Higher priority rules run before lower ones. Each rule's conditions retain
 // its defence/team exceptions; paired evidence only selects guarded actions.
 export const AI_POLICY_PRIORITY = {
+  small_bomb_attack: 730, break_streak: 740, support_partner: 720, attack_lead: 720,
+  secured_head: 990, single_stop: 980,
   finish: 1000, opening_resource: 900, ready_exit: 800, bomb_structure: 790,
   reported_defence: 780, partner_cooperation: 770, proven_control: 760,
   economy: 100, control_spend: 100, continuation: 90, urgent_interception: 780, deny_double_win: 780, paired_outcome: 50, team_trick: 45, team_lead: 60, two_tricks: 45, two_trick_position: 45, team_baseline: 45, last_defender: 780,
@@ -1661,7 +1663,156 @@ export interface AiDecisionTrace {
 
 export interface DecisionOptions {
   useModel?: boolean;
-  onLocalReady?: (action: CardPattern | null) => void;
+  opponentPolicy?: 'head' | 'single' | 'both';
+  tactic?: 'A' | 'B' | 'C' | 'AB' | 'AC' | 'BC' | 'ABC';
+  humanSeat?: number;
+  onLocalReady?: (action: CardPattern | null, rules: AiPolicyCorrection[]) => void;
+}
+
+export function enabledOpponentTactics(env: NodeJS.ProcessEnv = process.env): DecisionOptions['tactic'] {
+  const enabled = ['A', 'B', 'C'].filter(key =>
+    !/^(0|false|off|no)$/i.test(env['OOWSP_OPPONENT_' + key]?.trim() ?? ''));
+  return (enabled.join('') || undefined) as DecisionOptions['tactic'];
+}
+
+/** Only the two AI seats opposite the human's team in a one-human game. */
+export function opponentPolicyFor(players: readonly { isAI: boolean }[], seat: number): DecisionOptions['opponentPolicy'] {
+  if (players.length !== 4 || players.filter(player => !player.isAI).length !== 1) return;
+  if (players[seat]?.isAI && players[(seat + 2) % 4].isAI) return 'single';
+}
+
+/** Final check after simulation. Only the acting hand and public information
+ * are used. The caller also uses this check for the watchdog's prepared move. */
+export function protectOpponentPlay(
+  selected: CardPattern | null, hand: Card[], last: CardPattern | null, level: number,
+  context: AiDecisionContext, policy: NonNullable<DecisionOptions['opponentPolicy']>,
+  generated?: CardPattern[],
+): { play: CardPattern; rule: 'secured_head' | 'single_stop' } | undefined {
+  if (selected?.cards.length === hand.length) return;
+  const headOpen = policy !== 'single' && hand.length <= 20
+    && context.players.every(player => player.finishRank === null);
+  const table = selected ?? last;
+  const report = policy !== 'head' && table?.type === PatternType.Single
+    && context.players.some(player => player.relation === 'opponent'
+      && player.finishRank === null && player.cardCount === 1);
+  if (!headOpen && !report) return;
+  const all = generated ?? generateLegalPlays(hand, level);
+  const replies = last ? all.filter(play => canBeat(play, last, level)) : all;
+  if (!replies.length) return;
+  const finish = replies.find(play => play.cards.length === hand.length);
+  if (finish) return { play: finish, rule: headOpen ? 'secured_head' : 'single_stop' };
+  const cost = (play: CardPattern) => controlResourceCost(play, hand, level);
+  const cheaper = (a: CardPattern, b: CardPattern) => cost(a) - cost(b)
+    || (canBeat(a, b, level) ? 1 : canBeat(b, a, level) ? -1 : 0);
+
+  if (headOpen) {
+    // One unbeatable control plus one disjoint exit guarantees first place.
+    // Check the actual cards so a wildcard cannot be used twice.
+    const maxCount = Math.max(...context.players.filter(p => p.relation !== 'self').map(p => p.cardCount));
+    const bits = new Map(hand.map((card, index) => [card.id, 1 << index]));
+    const mask = (play: CardPattern) => play.cards.reduce((value, card) => value | bits.get(card.id)!, 0);
+    const masks = new Set(all.map(mask));
+    const full = (1 << hand.length) - 1;
+    const holds = (play: CardPattern) => masks.has(full ^ mask(play))
+      && publicControlEvidence(play, hand, level, context, maxCount)?.unbeatable === true;
+    if (selected && holds(selected)) return;
+    const control = replies.filter(holds).sort(cheaper)[0];
+    if (control) return { play: control, rule: 'secured_head' };
+  }
+  if (!report || !table) return;
+  // A pass may close the trick. A play starts a fresh response cycle.
+  const next = selected
+    ? context.players.find(p => p.seatIndex === (context.selfSeatIndex + 1) % 4)
+    : context.players.find(p => p.seatIndex === passPosition(context, last).responders[0]);
+  if (next?.relation !== 'opponent' || next.finishRank !== null || next.cardCount !== 1) return;
+  const knowledge = buildPublicKnowledge(hand, context);
+  if (!knowledge) return;
+  const known = knowledge.knownBySeat[next.seatIndex];
+  const possible = known.length ? known : knowledge.unseen;
+  const safe = (play: CardPattern) => possible.every(card =>
+    effectiveRank(card.rank, level) <= effectiveRank(play.rank, level));
+  if (safe(table)) return;
+  const stop = replies.filter(play => play.type === PatternType.Single && safe(play)
+    && !rankBombChanges(hand, play).some(change => change.after < 4)).sort(cheaper)[0];
+  if (stop) return { play: stop, rule: 'single_stop' };
+  // A free lead can change shape without spending a bomb.
+  const groups = all.filter(play => play.cards.length > 1 && !isBombPattern(play));
+  if (!last) {
+    const group = groups.filter(play => !rankBombChanges(hand, play).some(change => change.after < 4))
+      .sort((a, b) => b.cards.length - a.cards.length || cheaper(a, b))[0];
+    if (group) return { play: group, rule: 'single_stop' };
+  }
+  const bombs = replies.filter(isBombPattern).sort(cheaper);
+  const block = bombs.find(bomb => groups.some(group =>
+    group.cards.every(card => !bomb.cards.some(used => used.id === card.id))));
+  if (block || (known.length === 1 && bombs.length)) return { play: block ?? bombs[0], rule: 'single_stop' };
+}
+
+/** Reconsider a voluntary pass against an opposing leader. Preserve the
+ * existing finish, reported-single and partner-lead decisions. */
+export function opponentTactic(
+  selected: CardPattern | null, hand: Card[], last: CardPattern | null, level: number,
+  context: AiDecisionContext, tactic: NonNullable<DecisionOptions['tactic']>,
+  all: CardPattern[], humanSeat?: number,
+): { play: CardPattern; rule: AiPolicyCorrection['rule'] } | undefined {
+  if (selected || !last || hand.length < 4 || context.players.some(p => p.finishRank !== null)) return;
+  const leader = context.players.find(p => p.seatIndex === context.lastPlayPlayerIndex);
+  const partner = context.players.find(p => p.relation === 'partner');
+  if (!partner || leader?.relation !== 'opponent' || context.players.some(p =>
+    p.relation === 'opponent' && p.cardCount <= 2)) return;
+
+  const midgame = tactic.includes('A') && leader.cardCount >= 6
+    && leader.cardCount <= 16 && hand.length >= leader.cardCount + 3;
+  const pressure = tactic.includes('B') && leader.seatIndex === humanSeat
+    && leader.cardCount <= 17 && opponentControlStreak(context) >= 2;
+  const coordinate = tactic.includes('C');
+  if (!midgame && !pressure && !coordinate) return;
+
+  const replies = all.filter(play => canBeat(play, last, level));
+  if (!replies.length) return;
+  const intact = (play: CardPattern) => !rankBombChanges(hand, play).some(change =>
+    !change.playedAsBomb || change.after > 0);
+  const retains = (play: CardPattern, group: CardPattern) =>
+    group.cards.every(card => !play.cards.some(used => used.id === card.id));
+  const groups = all.filter(play => play.cards.length >= 5 && !isBombPattern(play) && intact(play));
+  const bombs = replies.filter(play => play.type === PatternType.Bomb4 && intact(play)
+    && effectiveRank(play.rank, level) <= Rank.Ten && !play.cards.some(card => isWildCard(card, level)))
+    .sort((a, b) => a.rank - b.rank);
+  if (midgame && !isBombPattern(last)) {
+    // Spend only a spare natural small bomb, with a separate combination to lead.
+    const attack = bombs.find(play => all.some(other => isBombPattern(other) && retains(play, other))
+      && groups.some(group => retains(play, group)));
+    if (attack) return { play: attack, rule: 'small_bomb_attack' };
+  }
+
+  const ordinary = replies.filter(play => !isBombPattern(play) && intact(play)
+    && !play.cards.some(card => isWildCard(card, level)));
+  const cheapest = (plays: CardPattern[]) => plays.sort((a, b) =>
+    controlResourceCost(a, hand, level) - controlResourceCost(b, hand, level)
+    || effectiveRank(a.rank, level) - effectiveRank(b.rank, level))[0];
+  if (pressure) {
+    const response = cheapest(ordinary.filter(play => groups.some(group => retains(play, group))
+      || all.some(exit => exit.cards.length === hand.length - play.cards.length && retains(play, exit))));
+    if (response) return { play: response, rule: 'break_streak' };
+    if (leader.cardCount <= 9 && bombs.length) return { play: bombs[0], rule: 'break_streak' };
+  }
+  if (!coordinate) return;
+
+  // Re-evaluate the race on each decision using only public counts and our
+  // own intact groups. Close races with no clear role keep the original play.
+  const controls = ordinary.filter(play => (play.type === PatternType.Single || play.type === PatternType.Pair)
+    && effectiveRank(play.rank, level) >= Rank.Ace
+    && hand.filter(card => card.rank === play.rank).length === play.cards.length);
+  if (partner.cardCount <= 5 && hand.length >= partner.cardCount + 4) {
+    const feeds = all.filter(play => play.cards.length === partner.cardCount && !isBombPattern(play)
+      && effectiveRank(play.rank, level) < Rank.Queen && intact(play)
+      && !context.players.some(p => p.relation === 'opponent' && p.cardCount === play.cards.length));
+    const support = cheapest(controls.filter(play => feeds.some(feed => retains(play, feed))));
+    if (support) return { play: support, rule: 'support_partner' };
+  } else if (hand.length <= 12 && partner.cardCount >= hand.length + 4) {
+    const attack = cheapest(controls.filter(play => groups.some(group => retains(play, group))));
+    if (attack) return { play: attack, rule: 'attack_lead' };
+  }
 }
 
 export async function findSmartPlay(
@@ -1717,8 +1868,13 @@ export async function findSmartPlay(
     const final = enforceTeamStrategy(
       ruleResult, legalPlays, hand, lastPattern, isFreePlay, currentLevel, context,
     );
-    recordDecision(final, () => ({ decisionPath: profile.lightweight ? 'heuristic' : 'forced', adjustedFromInitial: false }));
-    return final;
+    const correction = profile.lightweight && context && options.opponentPolicy
+      ? protectOpponentPlay(final, hand, isFreePlay ? null : lastPattern, currentLevel, context, options.opponentPolicy, allPlays)
+      : undefined;
+    const action = correction?.play ?? final;
+    recordDecision(action, () => ({ decisionPath: profile.lightweight ? 'heuristic' : 'forced',
+      adjustedFromInitial: !!correction }), final);
+    return action;
   }
   // The hint system keeps every physical action. The model sees every distinct
   // declared strategy, with equivalent deck-copy/suit choices compressed.
@@ -1910,7 +2066,18 @@ export async function findSmartPlay(
     return best;
   };
   const local = baseline;
-  const prepared = compareTwoTricks(local);
+  const protect = (play: CardPattern | null) => {
+    if (!options.opponentPolicy || !context) return play;
+    const table = isFreePlay ? null : lastPattern;
+    const change = protectOpponentPlay(play, hand, table, currentLevel, context, options.opponentPolicy, allPlays)
+      ?? (options.tactic && opponentTactic(play, hand, table, currentLevel, context,
+        options.tactic, allPlays, options.humanSeat));
+    if (!change) return play;
+    corrections = [...corrections, { rule: change.rule, priority: AI_POLICY_PRIORITY[change.rule],
+      from: policyAction(play), to: policyAction(change.play) }];
+    return change.play;
+  };
+  const prepared = protect(compareTwoTricks(local));
   const adjustmentTraceOf = (final: CardPattern | null, proposal?: CardPattern | null): AiDecisionTrace['adjustmentTrace'] => {
     // Equality compares internal keys (card-id precise); the RECORDED strings
     // use the documented `type:rank:cards.length` display format. Reusing the
@@ -1929,7 +2096,7 @@ export async function findSmartPlay(
     };
   };
   const localNotes = corrections;
-  options.onLocalReady?.(prepared);
+  options.onLocalReady?.(prepared, localNotes);
 
   // Compare the two actions that would actually be played, including PASS.
   // Full-game evidence takes precedence over a one-cycle estimate. When the
@@ -2002,7 +2169,7 @@ export async function findSmartPlay(
             from: policyAction(final), to: policyAction(local) }];
           final = local;
         }
-        final = compareTwoTricks(final);
+        final = protect(compareTwoTricks(final));
         // Rebuild from the executed action even when a guard changed it or the
         // model omitted a plan. Model prose is never evidence of retained cards.
         const grounded = groundStrategyPlan(hand, allPlays, final, analysis);

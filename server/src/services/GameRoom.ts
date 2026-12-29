@@ -9,7 +9,7 @@ import { canBeat, canFreePlay } from '../engine/compare';
 import { arrangeHand } from '../engine/arrangeHand';
 import { getTeam, getLevelDelta, canResistTribute, selectTributeCard, selectReturnTributeCard, isValidReturnTributeCard } from '../engine/rules';
 import type { AiDecisionTrace } from '../engine/ai';
-import { findSmartPlay, generateLegalPlays, orderHintPlays } from '../engine/ai';
+import { enabledOpponentTactics, findSmartPlay, generateLegalPlays, opponentControlStreak, opponentPolicyFor, orderHintPlays } from '../engine/ai';
 import type { AiDecisionContext, AiRecentAction, AiStrategyPlan, AiStrategyMemory } from '../engine/llmAi';
 import { DEFAULT_AI_SELECTION } from '../engine/llmAi';
 import { recordAiDecision } from '../engine/aiTelemetry';
@@ -17,6 +17,24 @@ import { findUserById, saveGameRecord, updateUserLevel, appendAiDecisions } from
 
 const MAX_PLAYERS = 4;
 const PLAYER_ACTION_TIMEOUT = 30_000;
+const tacticReasons = {
+  small_bomb_attack: 'A', break_streak: 'B', attack_lead: 'C', support_partner: 'C',
+} as const;
+interface TacticReview {
+  tactic: string;
+  reason: string;
+  before: string;
+  after: string;
+  hand: Card[];
+  played: Card[];
+  counts: number[];
+  leader: number;
+  streak: number;
+  nextLeads: number[];
+  wonLead: boolean | null;
+  ranks?: number[];
+  netLevels?: number;
+}
 // Keep a disconnected player's waiting-room seat reserved briefly so a flaky
 // network reconnect restores the same seat instead of reshuffling teams.
 const WAITING_DISCONNECT_GRACE = 60000;
@@ -36,6 +54,7 @@ export class GameRoom {
   turnTimer: ReturnType<typeof setTimeout> | null = null;
   private turnGeneration = 0;
   private preparedPlay: CardPattern | null | undefined;
+  private preparedTrace?: AiDecisionTrace;
   recentActions: AiRecentAction[] = [];
   private aiStrategyMemory = new Map<string, AiStrategyMemory>();
   private publicActionHistory: AiRecentAction[] = [];
@@ -52,7 +71,7 @@ export class GameRoom {
   aiUseLLM: boolean;
   difficulty: AiDifficulty = 'normal';
   /** Compact per-decision trace for this round; flushed at endRound. */
-  private roundAiDecisions: Record<string, unknown>[] = [];
+  private roundAiDecisions: (Record<string, unknown> & { review?: TacticReview })[] = [];
 
   constructor(
     name: string,
@@ -655,6 +674,7 @@ export class GameRoom {
     if (!this.state) return;
     const generation = ++this.turnGeneration;
     this.preparedPlay = undefined;
+    this.preparedTrace = undefined;
     if (this.turnTimer) clearTimeout(this.turnTimer);
 
     const currentPlayer = this.players[this.state.currentPlayerIndex];
@@ -804,6 +824,14 @@ export class GameRoom {
       this.advanceTurn();
     }
     // startTurn broadcasts with the fresh actionDeadline.
+    if (trickCleared) {
+      const leader = this.state.currentPlayerIndex;
+      for (const { seat, review } of this.roundAiDecisions) {
+        if (!review || review.nextLeads.length >= 3) continue;
+        review.nextLeads.push(leader);
+        review.wonLead ??= leader === seat;
+      }
+    }
     this.startTurn();
     return { success: true };
   }
@@ -1003,6 +1031,13 @@ export class GameRoom {
     this.broadcastEvent('round_end', result);
     this.state.roundResult = result;
     this.broadcastState();
+    const ranks = this.players.map(p => result.rankings.find(r => r.playerId === p.id)?.rank ?? 4);
+    for (const { seat, review } of this.roundAiDecisions) {
+      if (!review || typeof seat !== 'number') continue;
+      review.ranks = ranks;
+      review.netLevels = (getTeam(seat) === winnerTeam ? 1 : -1)
+        * (result.winnerLevelDelta - (result.levelPenalty ?? 0));
+    }
     this.persistRoundOutcome(result, winnerTeam);
   }
 
@@ -1077,7 +1112,21 @@ export class GameRoom {
   ) {
     const action = pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS';
     const adj = trace?.adjustmentTrace;
+    const enabled = opponentPolicyFor(this.players, seatIndex) ? enabledOpponentTactics() ?? 'off' : undefined;
+    const correction = trace?.appliedRules?.at(-1);
+    let review: TacticReview | undefined;
+    if (enabled && pattern && correction && Object.hasOwn(tacticReasons, correction.rule)) {
+      const ctx = this.getAiDecisionContext(seatIndex);
+      review = {
+        tactic: tacticReasons[correction.rule as keyof typeof tacticReasons],
+        reason: correction.rule, before: correction.from, after: action,
+        hand: [...(this.hands.get(this.players[seatIndex].id) ?? [])], played: [...pattern.cards],
+        counts: ctx.players.map(p => p.cardCount), leader: ctx.lastPlayPlayerIndex,
+        streak: opponentControlStreak(ctx), nextLeads: [], wonLead: null,
+      };
+    }
     this.roundAiDecisions.push({
+      opponentTactics: enabled, review,
       ts: Date.now(),
       roomId: this.id,
       round,
@@ -1151,6 +1200,7 @@ export class GameRoom {
 
       const isFreePlay = canFreePlay(this.state.lastPlay, this.state.passCount);
       const context = this.getAiDecisionContext(playerIdx);
+      const opponentPolicy = opponentPolicyFor(this.players, playerIdx);
       // Smart rooms analyze every non-forced decision, including follow vs PASS.
       // Rooms may explicitly opt out for deterministic rule-based play.
       const pattern = await findSmartPlay(
@@ -1162,8 +1212,12 @@ export class GameRoom {
             this.aiModelSelection,
             value => { plan = value; },
             value => { trace = value; },
-            { useModel, onLocalReady: action => {
-              if (this.turnGeneration === generation) this.preparedPlay = action;
+            { useModel, opponentPolicy, tactic: opponentPolicy ? enabledOpponentTactics() : undefined,
+              humanSeat: this.players.findIndex(seat => !seat.isAI), onLocalReady: (action, appliedRules) => {
+              if (this.turnGeneration !== generation) return;
+              this.preparedPlay = action;
+              this.preparedTrace = { decisionPath: 'analysis', adjustedFromInitial: appliedRules.length > 0,
+                legalOptions: [], appliedRules };
             } },
           );
       // Ignore a delayed model response if the round or active player changed.
@@ -1299,8 +1353,18 @@ export class GameRoom {
     if (!this.state || this.preparedPlay === undefined) return false;
     const player = this.players[this.state.currentPlayerIndex];
     const play = this.preparedPlay;
-    return play ? this.playCards(player.id, play.cards, { type: play.type, rank: play.rank }).success
+    const rule = this.preparedTrace?.appliedRules?.at(-1)?.rule;
+    const log = rule && Object.hasOwn(tacticReasons, rule);
+    if (log) {
+      this.recordAiDecisionDetail(this.state.currentPlayerIndex, this.roundNumber, play, this.preparedTrace,
+        this.hands.get(player.id)?.length ?? 0, PLAYER_ACTION_TIMEOUT);
+      Object.assign(this.roundAiDecisions.at(-1)!, { actionIndex: this.publicActionHistory.length,
+        level: this.state.currentLevel, decisionPath: 'watchdog', legalOptions: null });
+    }
+    const success = play ? this.playCards(player.id, play.cards, { type: play.type, rank: play.rank }).success
       : this.handlePass(player.id).success;
+    if (!success && log) this.roundAiDecisions.pop();
+    return success;
   }
 
   private updatePlayerCardCount() {

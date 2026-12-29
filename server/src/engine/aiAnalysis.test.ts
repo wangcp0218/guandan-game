@@ -4,7 +4,7 @@ import test from 'node:test';
 import { Card, CardPattern, PatternType, Rank, Suit } from '../../../shared/types';
 import { createDeck } from './card';
 import { canBeat } from './compare';
-import { findBestPlay, generateLegalPlays, findSmartPlay, enforceTeamStrategy, finalizeAiDecision, limitModelCandidates, removeWastefulWildRealizations, groundStrategyPlan, pruneOpeningWildLeads } from './ai';
+import { findBestPlay, generateLegalPlays, findSmartPlay, enforceTeamStrategy, finalizeAiDecision, limitModelCandidates, removeWastefulWildRealizations, groundStrategyPlan, pruneOpeningWildLeads, opponentPolicyFor, protectOpponentPlay, opponentTactic } from './ai';
 import type { DecisionAnalysis } from './aiAnalysis';
 import {
   analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledge, buildSeatLedgers, buildTeamRoutes, buildTeamPlan, createTurnEstimator, forecastTrick, forecastTwoTricks, twoTrickExitGain, twoTrickGain,
@@ -44,6 +44,120 @@ function contextFor(hands: Card[][]): AiDecisionContext {
 function rankedHand(ranks: Rank[]): Card[] {
   return ranks.map((rank, id) => ({ id, rank, suit: [Suit.Spade, Suit.Heart, Suit.Club, Suit.Diamond][id % 4] }));
 }
+
+test('one-human rooms keep the single-card guard on the two opponents only', () => {
+  for (let human = 0; human < 4; human++) {
+    const players = [0, 1, 2, 3].map(seat => ({ isAI: seat !== human }));
+    for (let seat = 0; seat < 4; seat++) {
+      assert.equal(opponentPolicyFor(players, seat), seat % 2 !== human % 2 ? 'single' : undefined);
+    }
+  }
+  for (const flags of [[true, true, true, true], [true, false, true, false], [true, false, true]]) {
+    assert.equal(opponentPolicyFor(flags.map(isAI => ({ isAI })), 0), undefined);
+  }
+});
+
+test('A spends a spare small bomb only with a disjoint follow-up and no imminent exit', () => {
+  const hand = rankedHand([3, 3, 3, 3, 7, 7, 7, 7, 8, 9, 10, 11, 12]);
+  const last: CardPattern = { type: PatternType.Single, rank: Rank.Ace, length: 1, cards: rankedHand([14]) };
+  const ctx = contextFor([hand, rankedHand([4, 5, 6]), rankedHand([7, 8, 9]), rankedHand([3, 4, 5, 6, 7, 8])]);
+  ctx.lastPlayPlayerIndex = 3;
+  const choose = (cards: Card[]) => opponentTactic(null, cards, last, 2, ctx, 'A', generateLegalPlays(cards, 2), 3);
+  assert.equal(choose(hand)?.play.rank, Rank.Three);
+  ctx.actionHistory = [{ action: 'play', seatIndex: 3, pattern: last }];
+  assert.equal(opponentTactic(null, hand, last, 2, ctx, 'BC', generateLegalPlays(hand, 2), 3), undefined);
+  assert.equal(choose(hand.slice(4)), undefined);
+  ctx.players[1].cardCount = 1;
+  assert.equal(choose(hand), undefined);
+});
+
+test('B contests a repeated human lead, preserving a pass on a partner lead or an isolated play', () => {
+  const hand = rankedHand([3, 4, 5, 6, 7, 12, 13]);
+  const ctx = contextFor([hand, rankedHand([4, 5, 6]), rankedHand([7, 8, 9]), rankedHand([6, 7, 8])]);
+  const last: CardPattern = { type: PatternType.Single, rank: Rank.Jack, length: 1, cards: rankedHand([11]) };
+  ctx.lastPlayPlayerIndex = 3;
+  const move: AiRecentAction = { action: 'play', seatIndex: 3, pattern: last };
+  ctx.actionHistory = [move];
+  const choose = (humanSeat: number) => opponentTactic(null, hand, last, 2, ctx, 'B', generateLegalPlays(hand, 2), humanSeat);
+  assert.equal(choose(3), undefined);
+  ctx.actionHistory = [move, { action: 'pass', seatIndex: 0 }, move];
+  assert.equal(choose(3)?.play.rank, Rank.Queen);
+  assert.equal(opponentTactic(null, hand, last, 2, ctx, 'BC', generateLegalPlays(hand, 2), 3)?.rule, 'break_streak');
+  assert.equal(choose(1), undefined);
+  ctx.lastPlayPlayerIndex = 2;
+  assert.equal(choose(3), undefined);
+});
+
+test('C switches roles with the race, while retaining the reported-single decision', () => {
+  const hand = rankedHand([3, 4, 5, 6, 7, 14, 9]);
+  const ctx = contextFor([hand, rankedHand([4, 5, 6]), rankedHand([9]), rankedHand([6, 7, 8])]);
+  const last: CardPattern = { type: PatternType.Single, rank: Rank.King, length: 1, cards: rankedHand([13]) };
+  ctx.lastPlayPlayerIndex = 3;
+  const all = generateLegalPlays(hand, 2);
+  const choose = () => opponentTactic(null, hand, last, 2, ctx, 'C', all, 3);
+  assert.equal(choose()?.rule, 'support_partner');
+  ctx.players[2].cardCount = 7;
+  assert.equal(choose(), undefined);
+  ctx.players[2].cardCount = 12;
+  assert.equal(choose()?.rule, 'attack_lead');
+  const lead: AiRecentAction = { action: 'play', seatIndex: 3, pattern: last };
+  ctx.actionHistory = [lead, { action: 'pass', seatIndex: 0 }, lead];
+  assert.equal(opponentTactic(null, hand, last, 2, ctx, 'BC', all, 3)?.rule, 'break_streak');
+  ctx.actionHistory = [lead];
+  assert.equal(opponentTactic(null, hand, last, 2, ctx, 'BC', all, 3)?.rule, 'attack_lead');
+  assert.equal(opponentTactic(choose()!.play, hand, last, 2, ctx, 'BC', all, 3), undefined);
+  ctx.players[1].cardCount = 1;
+  assert.equal(choose(), undefined);
+});
+
+test('d78d6fc0 round 7 action 81: protect a publicly certain big joker then J', async () => {
+  const deck = createDeck();
+  const take = (rank: Rank) => deck.splice(deck.findIndex(card => card.rank === rank), 1)[0];
+  const hand = [take(Rank.Jack), take(Rank.BigJoker)];
+  const hands = [hand, [take(Rank.Ace)], [take(Rank.Ten)],
+    [take(Rank.Three), take(Rank.Four), take(Rank.Five), take(Rank.Five)]];
+  const ctx = contextFor(hands);
+  const jack = generateLegalPlays(hand, Rank.Queen).find(play => play.rank === Rank.Jack)!;
+  const protect = () => protectOpponentPlay(jack, hand, null, Rank.Queen, ctx, 'head');
+  assert.equal(protect()?.play.rank, Rank.BigJoker);
+  let ready: CardPattern | null | undefined;
+  const action = await findSmartPlay(hand, null, true, Rank.Queen, { ...ctx, difficulty: 'high' },
+    undefined, undefined, undefined, { useModel: false, opponentPolicy: 'head', onLocalReady: play => { ready = play; } });
+  assert.equal(action?.rank, Rank.BigJoker);
+  assert.equal(ready, action);
+  assert.equal(protectOpponentPlay(jack, hand, null, Rank.Queen, { ...ctx, actionHistory: undefined }, 'head'), undefined);
+  const possibleBomb = contextFor([hand, hands[1], hands[2], Array.from({ length: 4 }, () => take(Rank.Six))]);
+  assert.equal(protectOpponentPlay(jack, hand, null, Rank.Queen, possibleBomb, 'head'), undefined);
+  ctx.players[2].finishRank = 1;
+  assert.equal(protect(), undefined);
+});
+
+test('86ec6575 round 1 action 51: a reported single can beat the level card, but cannot beat a bomb', () => {
+  const deck = createDeck();
+  const take = (rank: Rank, suit?: Suit) => deck.splice(deck.findIndex(card =>
+    card.rank === rank && (!suit || card.suit === suit)), 1)[0];
+  const hand = [take(2, Suit.Heart), take(2, Suit.Spade),
+    ...[3, 4, 4, 4, 6, 6, 6, 7, 7, 10, 11, 11, 12, 12, 14].map(r => take(r))];
+  const joker = take(Rank.BigJoker);
+  const six = take(Rank.Six);
+  const ctx = contextFor([hand, [joker], deck.slice(0, 15), deck.slice(15, 39)]);
+  const last = ctx.actionHistory!.find(a => a.pattern?.cards[0].id === six.id)!.pattern!;
+  ctx.lastPlayPlayerIndex = 3;
+  const legal = generateLegalPlays(hand, 2);
+  const level = legal.find(p => p.type === PatternType.Single && p.rank === Rank.Two)!;
+  const block = protectOpponentPlay(level, hand, last, Rank.Two, ctx, 'single')!;
+  assert.ok([PatternType.Bomb4, PatternType.FlushStraight].includes(block.play.type));
+  assert.ok(canBeat(block.play, last, 2));
+  assert.equal(protectOpponentPlay(level, hand, last, 2, ctx, 'head'), undefined);
+  assert.equal(protectOpponentPlay(level, hand, last, 2, ctx, 'single', [level]), undefined);
+  const free = protectOpponentPlay(level, hand, null, 2, ctx, 'single');
+  assert.ok(free && free.play.cards.length > 1);
+  const safe = { ...ctx, publicTransfers: [{ fromSeat: 0, toSeat: 1, card: deck[0] }] };
+  assert.equal(protectOpponentPlay(level, hand, last, 2, safe, 'single'), undefined);
+  assert.equal(protectOpponentPlay(null, hand, last, 2, { ...ctx, passCount: 2 }, 'single'), undefined);
+  ctx.players[1].cardCount = 2;
+  assert.equal(protectOpponentPlay(level, hand, last, 2, ctx, 'single'), undefined);
+});
 
 test('reported single keeps the ace bomb when a cheaper single can block', () => {
   const deck = createDeck();

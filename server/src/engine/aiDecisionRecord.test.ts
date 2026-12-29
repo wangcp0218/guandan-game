@@ -3,6 +3,56 @@ import test from 'node:test';
 import { GameRoom } from '../services/GameRoom';
 import { createDeck } from './card';
 import { Suit } from '../../../shared/types';
+import { enabledOpponentTactics, opponentPolicyFor } from './ai';
+import { identifyPattern } from './patterns';
+
+test('opponent switches default on and independently leave single defence intact', () => {
+  assert.equal(enabledOpponentTactics({}), 'ABC');
+  for (const combo of ['', 'A', 'B', 'C', 'AB', 'AC', 'BC', 'ABC']) {
+    const env = Object.fromEntries([... 'ABC'].map(k => ['OOWSP_OPPONENT_' + k, combo.includes(k) ? '1' : 'off']));
+    assert.equal(enabledOpponentTactics(env), combo || undefined);
+  }
+  const seats = [false, true, true, true].map(isAI => ({ isAI }));
+  assert.deepEqual(seats.map((_, i) => opponentPolicyFor(seats, i)), [undefined, 'single', undefined, 'single']);
+});
+
+test('watchdog review tracks the executed move, next leader and signed settlement', () => {
+  const room = new GameRoom('策略复盘', 'p0');
+  for (let i = 0; i < 4; i++) room.addPlayer(`p${i}`, `玩家${i}`, 2, { emit() {} });
+  room.startGame();
+  const internals = room as unknown as {
+    preparedPlay: ReturnType<typeof identifyPattern>;
+    preparedTrace: object;
+    executePreparedPlay(): boolean;
+    rankings: { playerId: string; rank: number }[];
+    roundAiDecisions: { review: { hand: unknown[]; tactic: string; nextLeads: number[]; wonLead: boolean;
+      netLevels: number; ranks: number[] } }[];
+    persistRoundOutcome(): void;
+  };
+  try {
+    internals.persistRoundOutcome = () => {};
+    room.players.forEach((p, i) => { p.isAI = i !== 0; });
+    const deck = createDeck();
+    const king = deck.find(c => c.rank === 13)!;
+    room.hands.set('p1', [king, deck.find(c => c.rank === 4)!]);
+    room.state!.currentPlayerIndex = 1;
+    room.state!.lastPlay = identifyPattern([deck.find(c => c.rank === 8)!], 2);
+    room.state!.lastPlayPlayerIndex = 0;
+    internals.preparedPlay = identifyPattern([king], 2);
+    internals.preparedTrace = { appliedRules: [{ rule: 'break_streak', from: 'PASS' }] };
+    assert.ok(internals.executePreparedPlay());
+    const { review } = internals.roundAiDecisions[0];
+    assert.equal(review.hand.length, 2);
+    assert.equal(review.tactic, 'B');
+    for (const id of ['p2', 'p3', 'p0']) assert.ok(room.handlePass(id).success);
+    assert.deepEqual(review.nextLeads, [1]);
+    assert.equal(review.wonLead, true);
+    internals.rankings.push({ playerId: 'p3', rank: 1 });
+    assert.ok(room.playCards('p1', [...room.hands.get('p1')!]).success);
+    assert.deepEqual(review.ranks, [4, 2, 4, 1]);
+    assert.equal(review.netLevels, 3);
+  } finally { room.clearPlayers(); }
+});
 
 /** The decision log must carry the decision-time hand size — the snapshot is
  * taken before playCards/handlePass mutate the live hand reference — plus the
