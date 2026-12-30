@@ -60,7 +60,7 @@ function exportDecision(decision: any) {
     'roomId', 'round', 'actionIndex', 'ts', 'seat', 'difficulty', 'decisionPath', 'model', 'modelProposal',
     'action', 'legalOptions', 'initialPick', 'afterGuards', 'afterTwoTricks', 'finalPick', 'adjustedFromInitial', 'appliedRules',
     'handSize', 'handRanks', 'handWilds', 'free', 'lastPattern', 'level', 'oppMin', 'leadCount', 'nextCount',
-    'partnerCount', 'elapsedMs', 'opponentTactics', 'review',
+    'partnerCount', 'elapsedMs', 'opponentTactics', 'teammateTactics', 'review',
   ];
   return JSON.stringify(Object.fromEntries(fields.map(field => [field, decision[field] ?? null])));
 }
