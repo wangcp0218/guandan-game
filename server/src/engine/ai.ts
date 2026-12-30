@@ -10,6 +10,7 @@ import { analyzeDecision, analyzeEndgameRoutes, analysisKey, buildPublicKnowledg
 import { forecastTrickCooperatively, improvesTrickRoute } from './aiAnalysis';
 import type { DecisionAnalysis, SampleResult, TeamPlan, PublicKnowledge } from './aiAnalysis';
 import { resolveDifficultyProfile } from './aiDifficulty';
+import { teammateTactic, type TeammateTactic } from './teammate';
 
 export { enforceReportedNextPlayerMaximum, passPosition } from './aiAnalysis';
 
@@ -1035,6 +1036,7 @@ function blocksReportedSingle(
 // Higher priority rules run before lower ones. Each rule's conditions retain
 // its defence/team exceptions; paired evidence only selects guarded actions.
 export const AI_POLICY_PRIORITY = {
+  teammate_attack: 720, teammate_support: 720, teammate_feed: 770, teammate_block: 780,
   small_bomb_attack: 730, break_streak: 740, support_partner: 720, attack_lead: 720,
   secured_head: 990, single_stop: 980,
   finish: 1000, opening_resource: 900, ready_exit: 800, bomb_structure: 790,
@@ -1662,6 +1664,7 @@ export interface AiDecisionTrace {
 }
 
 export interface DecisionOptions {
+  teammate?: readonly TeammateTactic[];
   useModel?: boolean;
   opponentPolicy?: 'head' | 'single' | 'both';
   tactic?: 'A' | 'B' | 'C' | 'AB' | 'AC' | 'BC' | 'ABC';
@@ -1813,6 +1816,16 @@ export function opponentTactic(
     const attack = cheapest(controls.filter(play => groups.some(group => retains(play, group))));
     if (attack) return { play: attack, rule: 'attack_lead' };
   }
+}
+
+export function chooseTeammatePlay(play: CardPattern | null, hand: Card[], table: CardPattern | null,
+  level: number, context: AiDecisionContext, enabled: readonly TeammateTactic[], all: CardPattern[]) {
+  if (enabled.includes('T3') && context.lastPlayPlayerIndex !== context.partnerSeatIndex
+    && (play || !all.some(p => p.cards.length === hand.length))) {
+    const stop = protectOpponentPlay(play, hand, table, level, context, 'single', all);
+    if (stop) return { play: stop.play, rule: 'teammate_block' as const };
+  }
+  return teammateTactic(play, hand, table, level, context, enabled, all, generateLegalPlays);
 }
 
 export async function findSmartPlay(
@@ -2067,11 +2080,13 @@ export async function findSmartPlay(
   };
   const local = baseline;
   const protect = (play: CardPattern | null) => {
-    if (!options.opponentPolicy || !context) return play;
+    if (!context || (!options.opponentPolicy && !options.teammate?.length)) return play;
     const table = isFreePlay ? null : lastPattern;
-    const change = protectOpponentPlay(play, hand, table, currentLevel, context, options.opponentPolicy, allPlays)
-      ?? (options.tactic && opponentTactic(play, hand, table, currentLevel, context,
-        options.tactic, allPlays, options.humanSeat));
+    const change = options.opponentPolicy
+      ? protectOpponentPlay(play, hand, table, currentLevel, context, options.opponentPolicy, allPlays)
+        ?? (options.tactic && opponentTactic(play, hand, table, currentLevel, context,
+          options.tactic, allPlays, options.humanSeat))
+      : chooseTeammatePlay(play, hand, table, currentLevel, context, options.teammate!, allPlays);
     if (!change) return play;
     corrections = [...corrections, { rule: change.rule, priority: AI_POLICY_PRIORITY[change.rule],
       from: policyAction(play), to: policyAction(change.play) }];

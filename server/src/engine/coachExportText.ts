@@ -38,6 +38,8 @@ export function dataGuide(games: number, decisions: number): string {
 | initialPick / afterGuards / afterTwoTricks / finalPick | 初始选择、策略校验后、两墩精修后、最终出牌。有些旧记录会用同一个动作补齐阶段 |
 | adjustedFromInitial / appliedRules | 最终动作是否改动初选、实际触发的策略规则 |
 | opponentTactics | 单真人房间两个机器对手启用的策略组合。off 表示全关，报单防守独立生效 |
+| teammateTactics | 单真人房间里机器队友启用的策略列表。T1 主攻或助攻，T2 送牌，T3 防守拦截。空数组表示全关 |
+| review.tactic / reason（机器队友） | teammate_attack 主攻，teammate_support 助攻，teammate_feed 调整送牌，teammate_block 拦截。只记录实际改变的动作 |
 | review.tactic / reason | A small_bomb_attack 落后时用备用小炸夺权，B break_streak 打断真人连续控牌，C attack_lead 主攻或 support_partner 辅助。仅实际改选时记录，watchdog 表示超时使用本地方案 |
 | review.before / after / hand / played | 干预前后动作、该 AI 出牌前的完整手牌、实际出牌 |
 | review.counts / leader / streak | 按座位 0–3 的剩余张数、桌面领先座位及其连续出牌次数 |

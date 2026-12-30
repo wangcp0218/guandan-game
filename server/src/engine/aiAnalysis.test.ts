@@ -15,6 +15,8 @@ import { llmFindBestPlay, parseDecisionCheck, parseStrategyPlan, HW_AI_MODEL } f
 import type { AiDecisionContext, AiRecentAction } from './llmAi';
 import type { AiDecisionTrace } from './ai';
 import { GameRoom } from '../services/GameRoom';
+import { teammatePolicyFor } from './teammate';
+import { chooseTeammatePlay } from './ai';
 import { getAiTelemetrySnapshot, resetAiTelemetry } from './aiTelemetry';
 
 function contextFor(hands: Card[][]): AiDecisionContext {
@@ -44,6 +46,78 @@ function contextFor(hands: Card[][]): AiDecisionContext {
 function rankedHand(ranks: Rank[]): Card[] {
   return ranks.map((rank, id) => ({ id, rank, suit: [Suit.Spade, Suit.Heart, Suit.Club, Suit.Diamond][id % 4] }));
 }
+
+test('T1–T3 only run for the one AI partnering a human', () => {
+  for (let human = 0; human < 4; human++) {
+    const seats = [0, 1, 2, 3].map(i => ({ isAI: i !== human }));
+    const mate = (human + 2) % 4;
+    for (let i = 0; i < 4; i++) {
+      assert.deepEqual(teammatePolicyFor(seats, i, {}), i === mate ? ['T1', 'T2', 'T3'] : undefined);
+    }
+    assert.deepEqual(teammatePolicyFor(seats, mate, { OOWSP_TEAMMATE_T2: 'off' }), ['T1', 'T3']);
+    seats[(human + 1) % 4].isAI = false;
+    assert.equal(teammatePolicyFor(seats, mate), undefined);
+  }
+  assert.equal(teammatePolicyFor(Array(4).fill({ isAI: true }), 1), undefined);
+});
+
+test('T1 keeps a whole full house intact (seed 20261402) and can attack with a separate straight', () => {
+  const hand = rankedHand([6, 6, 6, 14, 14]);
+  const ctx = contextFor([hand, rankedHand([4, 5, 6]), rankedHand([3, 4, 5, 6, 7, 8]), rankedHand([8, 9, 10])]);
+  const pair = generateLegalPlays(rankedHand([8, 8]), 7).find(p => p.type === PatternType.Pair)!;
+  ctx.lastPlayPlayerIndex = 3;
+  assert.equal(chooseTeammatePlay(null, hand, pair, 7, ctx, ['T1'], generateLegalPlays(hand, 7)), undefined);
+  const strong = rankedHand([3, 4, 5, 6, 7, 14, 14]);
+  ctx.players[0].cardCount = strong.length;
+  const choose = () => chooseTeammatePlay(null, strong, pair, 9, ctx, ['T1'], generateLegalPlays(strong, 9));
+  assert.equal(choose()?.rule, 'teammate_attack');
+  ctx.lastPlayPlayerIndex = 2;
+  assert.equal(choose(), undefined);
+});
+
+test('T2 uses public transfers to distinguish two singles from a pair', () => {
+  const deck = createDeck();
+  const take = (rank: number) => deck.splice(deck.findIndex(c => c.rank === rank), 1)[0];
+  const hand = [3, 4, 4, 7, 10, 13].map(take);
+  const high = take(14);
+  const low = take(8);
+  const other = take(14);
+  const all = generateLegalPlays(hand, 2);
+  const pair = all.find(p => p.type === PatternType.Pair)!;
+  const single = all.find(p => p.rank === 3)!;
+  const feed = (partner: Card[], pick: CardPattern) => {
+    const ctx = contextFor([hand, deck.slice(0, 5), partner, deck.slice(5, 10)]);
+    ctx.publicTransfers = partner.map(card => ({ fromSeat: 0, toSeat: 2, card }));
+    return chooseTeammatePlay(pick, hand, null, 2, ctx, ['T2'], all);
+  };
+  assert.equal(feed([high, low], pair)?.play.type, PatternType.Single);
+  assert.equal(feed([high, other], single)?.play.type, PatternType.Pair);
+  assert.equal(feed([high, other], pair), undefined);
+});
+
+test('T2 preserves a five-card exit instead of breaking it to feed a single (56db935b action 61)', () => {
+  const hand = rankedHand([8, 9, 10, 11, 12, 14, 14, 14]);
+  const ctx = contextFor([hand, rankedHand([4, 5, 6]), rankedHand([13]), rankedHand([6, 6, 7])]);
+  const all = generateLegalPlays(hand, 14);
+  const aces = all.find(p => p.type === PatternType.Triple && p.rank === 14)!;
+  assert.ok(aces);
+  assert.equal(chooseTeammatePlay(aces, hand, null, 14, ctx, ['T1', 'T2', 'T3'], all), undefined);
+});
+
+test('T3 can stop a K-high consecutive pair with a wild five bomb (d78d6fc0 round 4 action 75)', () => {
+  const hand = rankedHand([5, 2, 5, 5, 7, 8, 9, 11, 12, 13, 14]);
+  const last = generateLegalPlays(rankedHand([11, 11, 12, 12, 13, 13]), 2)
+    .find(p => p.type === PatternType.ConsecutivePair)!;
+  const ctx = contextFor([hand, rankedHand([6, 7, 8]), rankedHand([9, 9, 9]), rankedHand([15, 15])]);
+  ctx.lastPlayPlayerIndex = 3;
+  const all = generateLegalPlays(hand, 2);
+  const change = chooseTeammatePlay(null, hand, last, 2, ctx, ['T3'], all);
+  assert.equal(change?.play.type, PatternType.Bomb4);
+  assert.equal(change?.play.rank, Rank.Five);
+  assert.equal(chooseTeammatePlay(null, hand, last, 2, ctx, ['T1', 'T2'], all), undefined);
+  ctx.lastPlayPlayerIndex = 2;
+  assert.equal(chooseTeammatePlay(null, hand, last, 2, ctx, ['T3'], all), undefined);
+});
 
 test('one-human rooms keep the single-card guard on the two opponents only', () => {
   for (let human = 0; human < 4; human++) {

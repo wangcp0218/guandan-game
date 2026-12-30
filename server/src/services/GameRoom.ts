@@ -9,6 +9,7 @@ import { canBeat, canFreePlay } from '../engine/compare';
 import { arrangeHand } from '../engine/arrangeHand';
 import { getTeam, getLevelDelta, canResistTribute, selectTributeCard, selectReturnTributeCard, isValidReturnTributeCard } from '../engine/rules';
 import type { AiDecisionTrace } from '../engine/ai';
+import { teammatePolicyFor, teammateRules } from '../engine/teammate';
 import { enabledOpponentTactics, findSmartPlay, generateLegalPlays, opponentControlStreak, opponentPolicyFor, orderHintPlays } from '../engine/ai';
 import type { AiDecisionContext, AiRecentAction, AiStrategyPlan, AiStrategyMemory } from '../engine/llmAi';
 import { DEFAULT_AI_SELECTION } from '../engine/llmAi';
@@ -18,6 +19,7 @@ import { findUserById, saveGameRecord, updateUserLevel, appendAiDecisions } from
 const MAX_PLAYERS = 4;
 const PLAYER_ACTION_TIMEOUT = 30_000;
 const tacticReasons = {
+  ...teammateRules,
   small_bomb_attack: 'A', break_streak: 'B', attack_lead: 'C', support_partner: 'C',
 } as const;
 interface TacticReview {
@@ -1113,9 +1115,10 @@ export class GameRoom {
     const action = pattern ? `${pattern.type}:${pattern.rank}:${pattern.cards.length}` : 'PASS';
     const adj = trace?.adjustmentTrace;
     const enabled = opponentPolicyFor(this.players, seatIndex) ? enabledOpponentTactics() ?? 'off' : undefined;
+    const teammate = teammatePolicyFor(this.players, seatIndex);
     const correction = trace?.appliedRules?.at(-1);
     let review: TacticReview | undefined;
-    if (enabled && pattern && correction && Object.hasOwn(tacticReasons, correction.rule)) {
+    if ((enabled || teammate?.length) && pattern && correction && Object.hasOwn(tacticReasons, correction.rule)) {
       const ctx = this.getAiDecisionContext(seatIndex);
       review = {
         tactic: tacticReasons[correction.rule as keyof typeof tacticReasons],
@@ -1126,7 +1129,7 @@ export class GameRoom {
       };
     }
     this.roundAiDecisions.push({
-      opponentTactics: enabled, review,
+      opponentTactics: enabled, teammateTactics: teammate, review,
       ts: Date.now(),
       roomId: this.id,
       round,
@@ -1213,6 +1216,7 @@ export class GameRoom {
             value => { plan = value; },
             value => { trace = value; },
             { useModel, opponentPolicy, tactic: opponentPolicy ? enabledOpponentTactics() : undefined,
+              teammate: teammatePolicyFor(this.players, playerIdx),
               humanSeat: this.players.findIndex(seat => !seat.isAI), onLocalReady: (action, appliedRules) => {
               if (this.turnGeneration !== generation) return;
               this.preparedPlay = action;

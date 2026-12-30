@@ -67,7 +67,7 @@ test('coach export requires its passphrase and exports exactly the selected roun
         review: { tactic: 'B', before: 'PASS', nextLeads: [1], ranks: [2, 1, 3, 4] } },
     ]);
     appendAiDecisions([
-      { roomId: 'room', round: 2, actionIndex: 4, action: 'PASS' },
+      { roomId: 'room', round: 2, actionIndex: 4, action: 'PASS', teammateTactics: ['T1', 'T3'] },
       { roomId: 'unmatched-room', round: 2, actionIndex: 1, action: 'PASS' },
     ]);
 
@@ -87,6 +87,7 @@ test('coach export requires its passphrase and exports exactly the selected roun
     assert.equal(decisions[0].opponentTactics, 'ABC');
     assert.deepEqual(decisions[0].review, { tactic: 'B', before: 'PASS', nextLeads: [1], ranks: [2, 1, 3, 4] });
     assert.equal(decisions[1].review, null);
+    assert.deepEqual(decisions[1].teammateTactics, ['T1', 'T3']);
     assert.deepEqual(decisions[0].legalOptions, ['single:5:1', 'PASS']);
     assert.equal(decisions[1].legalOptions, null);
     assert.doesNotMatch([...files.values()].join('\n'), /private-player-id|private-name|test-token/);
